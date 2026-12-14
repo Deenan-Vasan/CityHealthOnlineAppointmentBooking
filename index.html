@@ -240,6 +240,29 @@
             <p id="dashboardProfileStatus" role="status"></p>
           </form>
         </section>
+        <section class="site-card" id="dashboardWhatsApp" aria-labelledby="whatsAppTitle" hidden>
+          <h2 id="whatsAppTitle">WhatsApp notifications</h2>
+          <p id="whatsAppStatus" role="status"></p>
+          <form id="whatsAppConsent" hidden>
+            <label for="whatsAppNumber">WhatsApp number</label>
+            <input id="whatsAppNumber" name="number" type="tel" autocomplete="tel" maxlength="16" placeholder="+ country code and number" required>
+            <label class="site-whatsapp-check"><input name="optedIn" type="checkbox" required>
+              I agree to receive appointment updates and generic summary alerts on this WhatsApp number.
+            </label>
+            <button type="submit" class="btn btn-outline">Save preference</button>
+          </form>
+          <div class="site-actions">
+            <button type="button" class="btn btn-outline" id="whatsAppVerify" hidden>Verify WhatsApp number</button>
+            <button type="button" class="btn btn-outline" id="whatsAppWithdraw" hidden>Withdraw consent</button>
+            <button type="button" class="btn btn-outline" id="whatsAppRefresh">Refresh notifications</button>
+          </div>
+          <p id="whatsAppChallenge" hidden>Send <strong id="whatsAppVerificationCode"></strong> from the saved number.
+            <a id="whatsAppVerificationLink" target="_blank" rel="noopener noreferrer">Open verification in WhatsApp</a>
+          </p>
+          <p id="whatsAppFeedback" role="status"></p>
+          <ul id="whatsAppReplies" hidden></ul>
+          <details id="whatsAppActivity"><summary>Notification history</summary><ul id="whatsAppHistory"></ul></details>
+        </section>
         <section class="site-card" aria-labelledby="timezoneTitle">
           <h2 id="timezoneTitle">Time zone</h2>
           <label class="site-filter">Display appointments in <select id="dashboardTimezone"></select></label>
@@ -628,6 +651,7 @@
   <script src="js/appointments.js"></script>
   <script src="js/portal.js"></script>
   <script src="js/clinical.js"></script>
+  <script src="js/whatsapp.js"></script>
   <script src="js/dashboard.js"></script>
 
 <!-- CityHealth call screen split layout: conversation + dynamic context widget -->

@@ -59,6 +59,7 @@
     records = [];
     if (!user && !message) return;
     user = null;
+    window.CityHealthWhatsApp?.show(false);
     viewedId = null;
     upcoming.replaceChildren();
     today.replaceChildren();
@@ -257,6 +258,7 @@
       }
       user = signedIn;
       const doctorView = user.role === 'doctor';
+      window.CityHealthWhatsApp?.show(!doctorView);
       byId('dashboardRole').textContent = doctorView ? 'Doctor dashboard' : 'Patient dashboard';
       byId('dashboardTitle').textContent = 'Welcome, ' + user.displayName;
       byId('dashboardSubtitle').textContent = doctorView ? 'Review your assigned schedule and consultations.' :
@@ -298,6 +300,9 @@
     detailActions.replaceChildren();
   });
   zone.addEventListener('change', () => time.setZone(zone.value));
+  window.addEventListener('cityhealth-open-appointment', event => {
+    if (user?.role === 'patient' && records.some(item => item.id === event.detail)) openDetails(event.detail);
+  });
   window.addEventListener('cityhealth-time-zone', render);
   window.addEventListener('cityhealth-appointments-changed', refresh);
   window.addEventListener('cityhealth-session', event => { if (!event.detail && user) wipe(); });

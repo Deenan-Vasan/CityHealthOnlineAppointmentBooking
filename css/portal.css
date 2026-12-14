@@ -164,3 +164,8 @@ body { background: var(--site-paper); color: var(--site-navy); font-family: var(
 .booking-overlay:not(.is-open) { visibility: hidden; pointer-events: none; }
 
 .widget-wrap .fab { background: var(--site-teal); }
+
+#dashboardWhatsApp form, #dashboardWhatsApp .site-actions { margin-block: .65rem; }
+#dashboardWhatsApp .site-whatsapp-check { display: flex; align-items: baseline; gap: .5rem; }
+#dashboardWhatsApp .site-whatsapp-check input { width: auto; }
+#dashboardWhatsApp ul { padding-inline-start: 1.25rem; overflow-wrap: anywhere; }

@@ -31,7 +31,7 @@ async function makeFixture(options = {}) {
     AGORA_APP_ID: 'a'.repeat(32), AGORA_APP_CERTIFICATE: 'b'.repeat(32), AGORA_CUSTOMER_ID: 'synthetic-user',
     AGORA_CUSTOMER_SECRET: 'synthetic-password', OPENAI_API_KEY: 'synthetic-provider', CITYHEALTH_SCRIBE_ENABLED: 'true',
     CITYHEALTH_CLINICAL_KEY: 'c'.repeat(64), CITYHEALTH_SCRIBE_TIMEOUT_MS: '1000',
-    CITYHEALTH_TRANSCRIPT_DAYS: '1', CITYHEALTH_SUMMARY_DAYS: '2',
+    CITYHEALTH_TRANSCRIPT_DAYS: '1', CITYHEALTH_SUMMARY_DAYS: '2', ...options.env,
   });
   const store = createStore({ clock, filename: options.filename });
   const counters = { start: 0, query: 0, stop: 0, find: 0, drafts: 0 };
@@ -80,7 +80,7 @@ async function makeFixture(options = {}) {
     return Response.json({ model: 'synthetic-model', choices: [{ finish_reason: 'stop',
       message: { content: JSON.stringify(generated) } }] });
   };
-  const args = { config, store, clock, sttAdapter, clinicalTransport, logger };
+  const args = { config, store, clock, sttAdapter, clinicalTransport, logger, whatsappTransport: options.whatsappTransport };
   const app = createApp(args);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
