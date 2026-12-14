@@ -22,7 +22,7 @@ function parseDay(value) {
   return timestamp;
 }
 
-function appointmentRoutes({ appointments, consultations, clock }) {
+function appointmentRoutes({ appointments, consultations, scribe, clock }) {
   const router = Router();
   const participants = requireRole('patient', 'doctor');
   const patient = requireRole('patient');
@@ -93,7 +93,8 @@ function appointmentRoutes({ appointments, consultations, clock }) {
   function publicAppointment(user, item) {
     const consultation = consultations.summary(user, item.id);
     const status = ['completed', 'no_show'].includes(consultation.status) ? consultation.status : item.status;
-    return { ...item, status, consultation };
+    const documentation = status === 'completed' ? scribe.documentationStatus(user, item.id) : 'unavailable';
+    return { ...item, status, consultation, documentation };
   }
 
   router.get('/appointments', participants, (req, res) => {
@@ -111,6 +112,7 @@ function appointmentRoutes({ appointments, consultations, clock }) {
   router.post('/appointments/:bookingId/cancel', participants, limit, (req, res) => {
     validateBody(req, []);
     const appointment = appointments.change(req.session.user, req.params.bookingId, { cancelConsultation: consultations.cancel });
+    scribe.changed(req.params.bookingId);
     res.json({ appointment });
   });
 
@@ -119,6 +121,7 @@ function appointmentRoutes({ appointments, consultations, clock }) {
     if (!matching(slotId, slotPattern)) throw new HttpError(400, 'Invalid slot.');
     const appointment = appointments.change(req.session.user, req.params.bookingId,
       { slotId, cancelConsultation: consultations.cancel, prepareConsultation: consultations.prepare });
+    scribe.changed(req.params.bookingId);
     res.json({ appointment });
   });
 
@@ -139,7 +142,9 @@ function appointmentRoutes({ appointments, consultations, clock }) {
     if (!matching(grant, grantPattern) || !['joined', 'left', 'completed'].includes(event)) {
       throw new HttpError(400, 'Invalid consultation event.');
     }
-    res.json(consultations.event(req.session, req.params.bookingId, grant, event));
+    const result = consultations.event(req.session, req.params.bookingId, grant, event);
+    scribe.changed(req.params.bookingId);
+    res.json(result);
   });
   return router;
 }

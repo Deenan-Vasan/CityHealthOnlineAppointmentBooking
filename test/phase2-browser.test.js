@@ -111,6 +111,7 @@ test('consultation UI publishes microphone, limits remote media to the assigned 
     leave: async () => { actions.push('leave'); },
   };
   const window = new EventTarget();
+  window.createConsultationScribe = () => ({ sync() {}, setAccess() {} });
   const requests = [];
   let now = 10000;
   const grant = {

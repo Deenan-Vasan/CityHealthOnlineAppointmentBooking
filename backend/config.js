@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { scribeConfig } = require('./config/scribe');
 
 const roles = ['patient', 'doctor', 'administrator'];
 const accountId = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -73,7 +74,8 @@ function loadConfig(env) {
     throw new Error('Use secure cookies on non-loopback hosts');
   }
   return { port, host, secureCookie, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON),
-    databasePath: path.resolve(env.CITYHEALTH_DATABASE_PATH || path.join(__dirname, '..', 'data', 'cityhealth.sqlite')), agora };
+    databasePath: path.resolve(env.CITYHEALTH_DATABASE_PATH || path.join(__dirname, '..', 'data', 'cityhealth.sqlite')), agora,
+    scribe: scribeConfig(env, agora) };
 }
 
 module.exports = { loadConfig, loadAccounts, accountId };

@@ -9,9 +9,20 @@ if (require.main === module) {
   try {
     const config = loadConfig(process.env);
     const store = createStore({ filename: config.databasePath });
-    createApp({ config, store }).listen(config.port, config.host)
-      .on('listening', () => console.info('CityHealth server listening.'))
+    const app = createApp({ config, store });
+    function reconcile(options) {
+      Promise.resolve().then(() => app.locals.scribe.tick(options)).catch(() => {
+        console.warn('CityHealth clinical maintenance will be retried.');
+      });
+    }
+    const server = app.listen(config.port, config.host)
+      .on('listening', () => {
+        console.info('CityHealth server listening.');
+        reconcile({ restart: true });
+      })
       .on('error', () => { console.error('CityHealth could not listen.'); process.exitCode = 1; });
+    const maintenance = setInterval(reconcile, 3000).unref();
+    server.on('close', () => clearInterval(maintenance));
   } catch {
     console.error('CityHealth configuration is invalid. Check the setup in README.md.');
     process.exitCode = 1;

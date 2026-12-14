@@ -80,6 +80,22 @@
     status.append(' ', button('Sign in', initialize, true));
   }
 
+  const documentationLabels = {
+    draft: 'Draft awaiting review', pending: 'Summary pending review', approved: 'Summary available',
+    unavailable: 'No summary available', expired: 'Summary expired', disabled: 'No summary available',
+  };
+
+  function clinicalAction(item) {
+    if (item.status !== 'completed') return null;
+    if (user.role === 'patient' && item.documentation === 'approved') {
+      return button('View approved summary', () => CityHealthClinical.open(item, user.role));
+    }
+    if (user.role === 'doctor' && !['expired', 'disabled'].includes(item.documentation)) {
+      return button('Consultation notes', () => CityHealthClinical.open(item, user.role));
+    }
+    return null;
+  }
+
   function card(item) {
     const row = document.createElement('article');
     row.className = 'site-appointment';
@@ -91,6 +107,9 @@
     const actions = document.createElement('div');
     actions.className = 'site-actions';
     actions.append(button('View details', () => openDetails(item.id)));
+    const clinical = clinicalAction(item);
+    if (clinical) actions.append(clinical);
+    if (item.status === 'completed') data.append(text('p', documentationLabels[item.documentation]));
     if (item.consultation?.canJoin) actions.append(button('Join consultation', () => join(item.id), true));
     row.append(data, actions);
     return row;
@@ -203,6 +222,8 @@
       });
       controls.push(cancel);
     }
+    const clinical = clinicalAction(item);
+    if (clinical) controls.push(clinical);
     detailActions.replaceChildren(...controls);
   }
 

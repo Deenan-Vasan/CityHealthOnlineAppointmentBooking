@@ -14,14 +14,18 @@ const { createConsultations } = require('./services/consultations');
 const { accountRoutes } = require('./routes/accounts');
 const { appointmentRoutes } = require('./routes/appointments');
 const { voiceRoutes } = require('./routes/voice');
+const { createScribe } = require('./services/scribe');
+const { createStt } = require('./services/stt');
+const { createNoteProvider } = require('./services/clinical-note');
+const { clinicalRoutes } = require('./routes/clinical');
 
 const root = path.resolve(__dirname, '..');
 const assets = [
-  'index.html', 'css/styles.css', 'css/booking.css', 'css/portal.css', 'css/consultation.css', 'assets/cityhealth-consultation.jpg',
-  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation-rtc.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js',
+  'index.html', 'css/styles.css', 'css/booking.css', 'css/portal.css', 'css/consultation.css', 'css/clinical.css', 'assets/cityhealth-consultation.jpg',
+  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation-rtc.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js', 'js/scribe-live.js', 'js/clinical.js',
 ];
 
-function createApp({ config, transport, logger = console, clock = Date.now,
+function createApp({ config, transport, sttAdapter, clinicalTransport, logger = console, clock = Date.now,
   store = createStore({ clock, developmentAccounts: config.accounts }),
 }) {
   const app = express();
@@ -32,7 +36,14 @@ function createApp({ config, transport, logger = console, clock = Date.now,
     db, accounts, appointments, rtc, clock, appId: config.agora.appId, avatarUid: config.agora.avatarUid,
     rtcConfigured: config.agora.rtcEnabled,
   });
-  const auth = createAuth({ ...config, accounts, clock, onRevoke: consultations.revokeSession });
+  const stt = sttAdapter || (config.scribe.canReachStt ? createStt({ agora: config.agora, config: config.scribe, rtc, clock }) : null);
+  const draft = config.scribe.enabled ? createNoteProvider(config.scribe, clinicalTransport) : null;
+  const scribe = createScribe({ db, appointments, consultations, config: config.scribe, stt, draft, clock, logger });
+  app.locals.scribe = scribe;
+  const auth = createAuth({ ...config, accounts, clock, onRevoke: session => {
+    consultations.revokeSession(session);
+    if (stt) Promise.resolve().then(() => scribe.tick()).catch(() => logger.warn('CityHealth scribe reconciliation will be retried.'));
+  } });
   const agent = createAgentService({ config: config.agora, rtc, transport, clock, appointments });
 
   app.disable('x-powered-by');
@@ -67,10 +78,15 @@ function createApp({ config, transport, logger = console, clock = Date.now,
     }
     next();
   });
-  api.use(express.json({ limit: '8kb', inflate: false }));
+  const standardJson = express.json({ limit: '8kb', inflate: false });
+  const revisionJson = express.json({ limit: '40kb', inflate: false });
+  api.use((req, res, next) => {
+    const parser = /^\/appointments\/CH-[A-F0-9]{18}\/documentation\/revisions\/?$/i.test(req.path) ? revisionJson : standardJson;
+    parser(req, res, next);
+  });
   api.use(auth.read);
   api.use('/auth', authRoutes(auth, agent.stopRoom));
-  api.use(accountRoutes({ accounts, auth }), appointmentRoutes({ appointments, consultations, clock }));
+  api.use(accountRoutes({ accounts, auth }), appointmentRoutes({ appointments, consultations, scribe, clock }), clinicalRoutes(scribe));
   api.use(clinicRoutes({ accounts, appointments, clock }), voiceRoutes({
     rtc, agent, clock, appId: config.agora.appId, voiceEnabled: config.agora.enabled,
   }));

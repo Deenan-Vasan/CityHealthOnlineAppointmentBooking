@@ -40,9 +40,9 @@ function createRtcService(config, clock = Date.now) {
     requireEnabled();
     const uid = {
       patient: room.participantUid, doctor: room.doctorUid,
-      agent: room.agentUid, avatar: room.avatarUid,
+      agent: room.agentUid, avatar: room.avatarUid, scribe: room.scribeUid,
     }[participant];
-    const service = participant === 'agent' || participant === 'avatar';
+    const service = ['agent', 'avatar', 'scribe'].includes(participant);
     const seconds = Math.min(service ? 3600 : 600, Math.floor((room.expiresAt - issuedAt) / 1000));
     if (!Number.isInteger(uid) || uid < 1 || uid > 0xffffffff || seconds < 1 ||
         !/^[a-zA-Z0-9_-]{1,64}$/.test(room.channel)) {

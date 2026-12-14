@@ -165,7 +165,14 @@ function createConsultations({ db, accounts, appointments, rtc, appId, avatarUid
     });
   }
 
-  return { prepare, cancel, summary, issue, event, revokeSession };
+  function requireJoinedGrant(session, roomId, grant) {
+    const participant = grantState({ id: roomId }, session.user);
+    if (!checkGrant(participant, fingerprint(session.id), grant, clock()) || participant.joinedAt === null) {
+      throw new HttpError(403, 'An active consultation grant is required.');
+    }
+  }
+
+  return { prepare, cancel, summary, issue, event, revokeSession, requireJoinedGrant };
 }
 
 module.exports = { createConsultations };

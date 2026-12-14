@@ -1,0 +1,35 @@
+#scribePanel {
+  padding: .75rem 1rem;
+  border-radius: .75rem;
+  border: 1px solid #ccd9e2;
+  background: #f5f9fc;
+}
+#scribePanel h3, #scribePanel p { margin: .3rem 0; }
+#scribePanel .site-actions { margin-top: .5rem; }
+#scribeCaptions {
+  overflow-wrap: anywhere;
+  border-left: .2rem solid #50758c;
+  padding-inline-start: .75rem;
+}
+#clinicalDialog { width: min(48rem, calc(100% - 1.5rem)); }
+.clinical-form {
+  display: grid;
+  gap: .75rem;
+  margin-block: 1rem;
+}
+.clinical-form textarea {
+  display: block;
+  width: 100%;
+  min-height: 3.25rem;
+  box-sizing: border-box;
+  font: inherit;
+  padding: .5rem;
+  border: 1px solid #8fa4b3;
+  border-radius: .4rem;
+  resize: vertical;
+}
+.clinical-fields dd, .clinical-transcript li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.clinical-fields dt { font-weight: 700; margin-block-start: .5rem; }
+.clinical-fields dd { margin-inline-start: 0; }
+.clinical-transcript { margin-block: .75rem; }
+.clinical-transcript ol { max-height: 18rem; overflow: auto; padding-inline-start: 1.5rem; }

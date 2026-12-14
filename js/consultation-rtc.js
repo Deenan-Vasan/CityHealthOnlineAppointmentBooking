@@ -2,7 +2,7 @@
 
 // An instance owns exactly one preflight and one RTC connection. Retry uses a new instance
 // after cleanup; the server retains the same appointment, channel, and participant UID.
-function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, remotePlayer, notify, role,
+function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, remotePlayer, notify, role, onCaption, onActive,
   clock = () => performance.now(), setTimer = setTimeout, clearTimer = clearTimeout }) {
   const kinds = ['audio', 'video'];
   const inputs = { audio: 'audioinput', video: 'videoinput' };
@@ -269,6 +269,9 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
 
   function bindClient() {
     listen(client, 'user-published', subscribe);
+    if (onCaption) listen(client, 'stream-message', (uid, data) => {
+      if (!stopped && phase === 'active') onCaption(Number(uid), data, access);
+    });
     listen(client, 'user-unpublished', (peer, kind) => {
       if (!isPeer(peer)) return;
       clearRemote(kind);
@@ -437,6 +440,7 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
       attended = true;
       startedAt = clock();
       phase = 'active';
+      onActive?.(access);
       scheduleTimers();
       emit();
     } catch (error) {

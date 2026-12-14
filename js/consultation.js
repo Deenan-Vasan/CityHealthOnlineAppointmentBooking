@@ -102,6 +102,7 @@ window.CityHealthConsultation = (() => {
     completeButton.disabled = !state.canComplete || state.completing;
     if (!state.canComplete) confirm.hidden = true;
     finishButton.disabled = state.completing || !state.canComplete;
+    call.scribe.sync();
   }
 
   function tick(call) {
@@ -116,7 +117,13 @@ window.CityHealthConsultation = (() => {
   function startEngine(call) {
     call.options = {};
     confirm.hidden = true;
+    byId('scribePanel').open = false;
+    call.scribe = window.createConsultationScribe({
+      request: (action, body) => CityHealthAuth.request('/appointments/' + encodeURIComponent(call.appointment.id) + '/scribe' + action, body),
+      role: call.role, phase: () => current === call ? call.engine.state().phase : 'ended',
+    });
     call.engine = createConsultationRtc({
+      onCaption: call.scribe.packet, onActive: call.scribe.setAccess,
       loadSdk: async () => { await CityHealthAgora._loadSDK(); return AgoraRTC; },
       request: (...args) => callRequest(call.appointment, ...args),
       mediaDevices: navigator.mediaDevices, role: call.role,
@@ -149,6 +156,7 @@ window.CityHealthConsultation = (() => {
     const call = current;
     if (!call) return;
     current = null;
+    call.scribe.sync();
     clearInterval(call.ticker);
     call.engine.stop();
     byId('consultationMeter').value = 0;
