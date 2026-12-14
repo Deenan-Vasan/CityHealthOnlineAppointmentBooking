@@ -16,6 +16,8 @@ Hero asset `assets/cityhealth-consultation.jpg` was generated with built-in Imag
 
 > Use case: photorealistic-natural. Original editorial healthcare website hero photo, landscape 4:3, no text. An Indian woman doctor in her late thirties wearing a white coat over dark teal scrubs, listening warmly to an adult patient in a cream knit top seen in soft profile from behind, during an ordinary conversation in a bright contemporary clinic. Medium shot, people are centered with the doctor on the right half and patient on the left, faces in upper middle, natural handheld documentary feel. Daylight through frosted windows, soft warm neutral walls, understated teal and sage accents. Authentic expressions, natural hands, clean photographic detail, professional yet welcoming. No visible patient records, no identifiers, no logos, no lettering or watermark.
 
+The [Phase 9 verification report](PHASE9-VERIFICATION.md) records the results, release blockers, and acceptance instructions for an isolated synthetic database.
+
 ## Local setup
 
 Use Node.js 22.13 or newer. The development database uses Node's built-in SQLite adapter.
