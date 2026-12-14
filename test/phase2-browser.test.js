@@ -18,6 +18,7 @@ class Element extends EventTarget {
   }
   replaceChildren(...options) { this.options = options; this.value = options[0]?.value || ''; }
   showModal() { this.open = true; }
+  focus() {}
   close() { this.open = false; this.dispatchEvent(new Event('close')); }
 }
 
@@ -35,6 +36,7 @@ test('an AI slot proposal only preselects availability and confirmation waits on
   form.elements = Object.fromEntries(['specialty', 'doctor', 'date', 'slot'].map(name => [name, new Element()]));
   form.reset = () => { for (const field of Object.values(form.elements)) field.value = ''; };
   form.querySelector = () => document.getElementById('submit');
+  form.reportValidity = () => Boolean(form.elements.slot.value);
   document.getElementById('bookingOverlay').classList = { contains: () => false };
   const profile = document.getElementById('appointmentProfile');
   profile.elements = { name: new Element() };
@@ -43,7 +45,8 @@ test('an AI slot proposal only preselects availability and confirmation waits on
   let acknowledgeReservation;
   const startsAt = Date.now() + 86400000;
   window.CityHealthAuth = {
-    ensureUser: async () => ({ role: 'patient' }),
+    ensureUser: async () => ({ role: 'patient', id: 'synthetic-user' }),
+    currentUser: async () => ({ role: 'patient', id: 'synthetic-user' }),
     request: async (endpoint, body) => {
       requested.push({ endpoint, body });
       if (endpoint === '/directory') return { doctors: [{ id: 'synthetic-doc', name: 'Synthetic Doctor', specialtyId: 'general' }] };
@@ -56,6 +59,7 @@ test('an AI slot proposal only preselects availability and confirmation waits on
   const context = vm.createContext({
     document, window, Event, URLSearchParams, Option: function (label, value) { Object.assign(this, { label, value }); },
   });
+  vm.runInContext(fs.readFileSync(require.resolve('../js/time.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(require.resolve('../js/appointments.js'), 'utf8'), context);
   await window.CityHealthAppointments.openProposal({
     doctor_id: 'synthetic-doc', slot_id: 'slot-fixture', starts_at: new Date(startsAt).toISOString(),
@@ -65,11 +69,16 @@ test('an AI slot proposal only preselects availability and confirmation waits on
   const feedback = document.getElementById('manualBookingFeedback');
   assert.doesNotMatch(feedback.textContent, /Confirmed/);
 
+  document.getElementById('bookingReviewButton').dispatchEvent(new Event('click'));
+  assert.ok(requested.every(request => request.body === undefined));
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
   assert.equal(requested.at(-1).endpoint, '/appointments');
   assert.equal(requested.at(-1).body.slotId, 'slot-fixture');
   assert.deepEqual(Object.keys(requested.at(-1).body), ['slotId']);
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+  assert.equal(requested.filter(call => call.endpoint === '/appointments').length, 1);
   assert.doesNotMatch(feedback.textContent, /Confirmed/);
   acknowledgeReservation({ appointment: { id: 'CH-fixture', doctorName: 'Synthetic Doctor', startsAt, status: 'scheduled' } });
   await flush();

@@ -13,7 +13,7 @@ const currentRoom = `SELECT id, status, channel, patient_uid AS participantUid, 
   starts_at AS startsAt, ends_at AS endsAt
   FROM consultations WHERE appointment_id=? AND status<>'cancelled'`;
 
-function createConsultations({ db, accounts, appointments, rtc, appId, avatarUid, clock = Date.now }) {
+function createConsultations({ db, accounts, appointments, rtc, appId, avatarUid, rtcConfigured, clock = Date.now }) {
   function prepare(appointment) {
     const id = randomBytes(16).toString('hex');
     const room = allocateIdentities(avatarUid);
@@ -67,7 +67,8 @@ function createConsultations({ db, accounts, appointments, rtc, appId, avatarUid
       reconcile(room, appointment);
       return room ? {
         status: room.status, opensAt: room.opensAt, endsAt: room.endsAt,
-        canJoin: ['ready', 'in_progress'].includes(room.status),
+        canJoin: Boolean(rtcConfigured) && ['ready', 'in_progress'].includes(room.status),
+        rtcConfigured: Boolean(rtcConfigured),
       } : { status: appointment.status, canJoin: false };
     });
   }

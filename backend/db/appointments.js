@@ -18,12 +18,16 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
     FROM doctors d JOIN users u ON d.user_id=u.id JOIN specialties s ON s.id=d.specialty_id
     WHERE u.active=1 AND (? IS NULL OR s.id=?) ORDER BY u.display_name`, specialty, specialty);
 
-  function available(doctorId, from, to) {
+  const doctor = id => db.get(`SELECT u.id, u.display_name AS name, s.id AS specialtyId, s.name AS specialty
+    FROM doctors d JOIN users u ON d.user_id=u.id JOIN specialties s ON s.id=d.specialty_id
+    WHERE u.active=1 AND u.id=?`, id);
+
+  function available(doctorId, from, to, limit = 2000) {
     return db.all(`SELECT v.id,v.starts_at AS startsAt,v.ends_at AS endsAt FROM availability v
       JOIN users u ON u.id=v.doctor_id WHERE v.doctor_id=? AND u.active=1
       AND v.starts_at>=? AND v.starts_at<? AND v.starts_at>?
       AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.slot_id=v.id AND a.status<>'cancelled')
-      ORDER BY v.starts_at`, doctorId, from, to, clock());
+      ORDER BY v.starts_at LIMIT ?`, doctorId, from, to, clock(), limit);
   }
 
   function addSlots(actor, doctorId, times) {
@@ -120,7 +124,7 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
       WHERE appointment_id=? ORDER BY id`, id);
   }
 
-  return { find, owned, list, changes, specialties, doctors, available, addSlots, reserve, change, finish };
+  return { find, owned, list, changes, specialties, doctors, doctor, available, addSlots, reserve, change, finish };
 }
 
 module.exports = { createAppointmentRepository, halfHour };

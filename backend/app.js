@@ -17,8 +17,8 @@ const { voiceRoutes } = require('./routes/voice');
 
 const root = path.resolve(__dirname, '..');
 const assets = [
-  'index.html', 'css/styles.css', 'css/booking.css',
-  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation.js',
+  'index.html', 'css/styles.css', 'css/booking.css', 'css/portal.css', 'assets/cityhealth-consultation.jpg',
+  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js',
 ];
 
 function createApp({ config, transport, logger = console, clock = Date.now,
@@ -30,6 +30,7 @@ function createApp({ config, transport, logger = console, clock = Date.now,
   const rtc = createRtcService(config.agora, clock);
   const consultations = createConsultations({
     db, accounts, appointments, rtc, clock, appId: config.agora.appId, avatarUid: config.agora.avatarUid,
+    rtcConfigured: config.agora.rtcEnabled,
   });
   const auth = createAuth({ ...config, accounts, clock, onRevoke: consultations.revokeSession });
   const agent = createAgentService({ config: config.agora, rtc, transport, clock, appointments });
@@ -78,6 +79,12 @@ function createApp({ config, transport, logger = console, clock = Date.now,
   app.use('/api', api);
 
   app.get('/', (_req, res) => res.sendFile('index.html', { root, dotfiles: 'deny' }));
+  app.get('/dashboard', auth.read, (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    if (!req.session) return res.redirect('/?signin=1');
+    if (!['patient', 'doctor'].includes(req.session.user.role)) return res.redirect('/?dashboard=restricted');
+    res.sendFile('index.html', { root, dotfiles: 'deny' });
+  });
   for (const file of assets) {
     app.get('/' + file, (_req, res) => res.sendFile(file, { root, dotfiles: 'deny' }));
   }

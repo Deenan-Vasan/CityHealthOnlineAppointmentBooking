@@ -1,235 +1,207 @@
 'use strict';
 
 window.CityHealthAppointments = (() => {
-  const booking = document.getElementById('manualBooking');
-  const form = document.getElementById('manualBookingForm');
+  const byId = id => document.getElementById(id);
+  const booking = byId('manualBooking');
+  const form = byId('manualBookingForm');
   const { specialty, doctor, date, slot } = form.elements;
-  const feedback = document.getElementById('manualBookingFeedback');
+  const feedback = byId('manualBookingFeedback');
   const submit = form.querySelector('[type="submit"]');
-  const history = document.getElementById('appointmentsDialog');
-  const list = document.getElementById('appointmentsList');
-  const historyStatus = document.getElementById('appointmentsStatus');
-  const profile = document.getElementById('appointmentProfile');
+  const reviewButton = byId('bookingReviewButton');
+  const review = byId('bookingReview');
+  const selections = byId('bookingSelections');
+  const timezone = byId('bookingTimezoneSelect');
   const auth = window.CityHealthAuth;
-  const isoDay = time => new Date(time).toISOString().slice(0, 10);
-  const utc = new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
-  });
-  const formatTime = time => utc.format(new Date(time)) + ' UTC';
+  const time = window.CityHealthTime;
   let roster = [];
   let editing = null;
+  let bookingUser;
   let bookingVersion = 0;
   let slotVersion = 0;
-  let historyVersion = 0;
   let saving = false;
-  let historyUser;
+  let reviewSlot;
+  let available = [];
+  let committed = false;
 
-  function selectOptions(control, label, options) {
-    control.replaceChildren(new Option(label, ''), ...options);
-  }
-
+  function options(control, label, values) { control.replaceChildren(new Option(label, ''), ...values); }
   function showDoctors() {
-    selectOptions(doctor, 'Choose a doctor', roster.filter(entry => !specialty.value || entry.specialtyId === specialty.value)
+    options(doctor, 'Choose a doctor', roster.filter(entry => entry.specialtyId === specialty.value)
       .map(entry => new Option(entry.name, entry.id)));
   }
 
-  async function loadSlots(preselect) {
-    const version = ++slotVersion;
+  function selectionMode() {
+    reviewSlot = null;
+    selections.hidden = false;
+    review.hidden = true;
+    submit.hidden = true;
+    reviewButton.hidden = false;
+    reviewButton.disabled = !slot.value;
+    timezone.disabled = false;
+  }
+
+  function showReview() {
+    if (saving || !form.reportValidity()) return;
+    const chosen = available.find(item => item.id === slot.value);
+    const clinician = roster.find(entry => entry.id === doctor.value);
+    if (!chosen || !clinician) return;
+    reviewSlot = chosen.id;
+    selections.hidden = true;
+    review.hidden = false;
+    reviewButton.hidden = true;
+    submit.hidden = false;
+    submit.disabled = false;
+    timezone.disabled = true;
+    byId('bookingReviewDetails').textContent = clinician.name + ' · ' + clinician.specialty + ' · ' +
+      time.format(chosen.startsAt) + ' · Online consultation';
+    byId('bookingReviewTitle').focus();
+    feedback.textContent = '';
+  }
+
+  async function loadSlots({ slotId, startsAt } = {}) {
+    const revision = ++slotVersion;
+    const range = time.windowFor(date.value);
     const selectedDoctor = doctor.value;
-    const selectedDate = date.value;
-    selectOptions(slot, 'Choose a time', []);
+    available = [];
+    options(slot, 'Choose a time', []);
     slot.disabled = true;
-    submit.disabled = true;
-    if (!selectedDoctor || !selectedDate || !date.validity.valid) return;
-    const tomorrow = isoDay(Date.parse(selectedDate + 'T00:00:00Z') + 86400000);
+    reviewButton.disabled = true;
+    if (!selectedDoctor || !range || !date.validity.valid) return;
+    feedback.textContent = 'Checking available times…';
     try {
-      const query = new URLSearchParams({ from: selectedDate, to: tomorrow });
-      const { slots } = await auth.request('/doctors/' + encodeURIComponent(selectedDoctor) + '/availability?' + query);
-      if (version !== slotVersion || !booking.open) return;
-      selectOptions(slot, 'Choose a time', slots.map(item => new Option(formatTime(item.startsAt), item.id)));
-      slot.disabled = !slots.length;
-      submit.disabled = slot.disabled || saving;
-      if (preselect) {
-        if (slots.some(item => item.id === preselect)) slot.value = preselect;
-        else feedback.textContent = 'That time is no longer available. Choose a current slot.';
-      } else if (!slots.length) {
-        feedback.textContent = 'No available times for this date.';
-      }
-    } catch {
-      if (version === slotVersion && booking.open) feedback.textContent = 'Availability could not load. Try another date or retry.';
+      const result = await auth.request('/doctors/' + encodeURIComponent(selectedDoctor) + '/availability?' + range);
+      if (revision !== slotVersion || !booking.open) return;
+      available = result.slots.filter(item => time.localDay(item.startsAt) === date.value);
+      options(slot, 'Choose a time', available.map(item => new Option(time.format(item.startsAt, true), item.id)));
+      slot.disabled = !available.length;
+      const proposed = available.find(item => slotId ? item.id === slotId : item.startsAt === startsAt);
+      if (proposed) slot.value = proposed.id;
+      reviewButton.disabled = !slot.value;
+      feedback.textContent = (slotId || startsAt) && !proposed ? 'That time is no longer available. Choose a current slot.' :
+        available.length ? '' : 'No available times for this date.';
+    } catch (error) {
+      if (booking.open && revision === slotVersion) feedback.textContent = error.status === 401 ?
+        'Your session ended. Close this form and sign in again.' : 'Availability could not load. Choose a date to try again.';
     }
   }
 
-  async function open({ appointment, proposal } = {}) {
+  async function open({ appointment, proposal, doctorId, startsAt } = {}) {
     if (booking.open) return;
     try {
       const user = await auth.ensureUser();
-      if (!user || user.role !== 'patient') {
-        if (user) document.getElementById('cityhealthAccountStatus').textContent = 'A patient account is required to book.';
+      if (booking.open) return;
+      if (user?.role !== 'patient') {
+        if (user) byId('cityhealthAccountStatus').textContent = 'A patient account is required to book.';
         return;
       }
+      bookingUser = user.id;
     } catch {
-      document.getElementById('cityhealthAccountStatus').textContent = 'The account service is unavailable.';
+      byId('cityhealthAccountStatus').textContent = 'The account service is unavailable.';
       return;
     }
-    if (booking.open) return;
-    const version = ++bookingVersion;
+
+    const revision = ++bookingVersion;
     form.reset();
+    committed = false;
     editing = appointment?.id || null;
-    document.getElementById('manualBookingTitle').textContent = editing ? 'Reschedule appointment' : 'Choose an appointment time';
+    byId('manualBookingTitle').textContent = editing ? 'Reschedule appointment' : 'Book an appointment';
     submit.textContent = editing ? 'Confirm reschedule' : 'Confirm booking';
-    submit.disabled = true;
-    feedback.textContent = proposal ? 'Review the voice assistant’s proposal before confirming.' : '';
-    date.min = isoDay(Date.now());
-    const proposedTime = typeof proposal?.starts_at === 'string' ? Date.parse(proposal.starts_at) : NaN;
-    date.value = Number.isFinite(proposedTime) && proposedTime > Date.now() ? isoDay(proposedTime) : date.min;
-    selectOptions(specialty, 'All specialties', []);
-    selectOptions(doctor, 'Loading doctors…', []);
-    selectOptions(slot, 'Choose a time', []);
+    feedback.textContent = proposal ? 'Review the time proposed by HealthBook AI.' : '';
+    time.fillSelect(timezone);
+    date.min = time.localDay(Date.now());
+    const proposedTime = typeof proposal?.starts_at === 'string' ? Date.parse(proposal.starts_at) : startsAt ?? appointment?.startsAt;
+    date.value = Number.isFinite(proposedTime) && proposedTime > Date.now() ? time.localDay(proposedTime) : date.min;
+    options(specialty, 'Loading specialties…', []);
+    options(doctor, 'Choose a doctor', []);
+    options(slot, 'Choose a time', []);
+    slot.disabled = true;
+    selectionMode();
     booking.showModal();
 
     try {
       const [directory, catalog] = await Promise.all([auth.request('/directory'), auth.request('/specialties')]);
-      if (!booking.open || version !== bookingVersion) return;
+      if (!booking.open || revision !== bookingVersion) return;
       roster = directory.doctors;
-      selectOptions(specialty, 'All specialties', catalog.specialties.map(entry => new Option(entry.name, entry.id)));
-      const preferred = roster.find(entry => entry.id === (appointment?.doctorId || proposal?.doctor_id));
+      options(specialty, 'Choose a specialty', catalog.specialties.map(entry => new Option(entry.name, entry.id)));
+      const preferred = roster.find(entry => entry.id === (appointment?.doctorId || proposal?.doctor_id || doctorId));
       if (preferred) specialty.value = preferred.specialtyId;
       showDoctors();
-      if (preferred) doctor.value = preferred.id;
-      if (preferred) await loadSlots(proposal?.slot_id);
-      else if (!roster.length) feedback.textContent = 'No doctors have been provisioned.';
-      else if (proposal) feedback.textContent = 'The proposed doctor is unavailable. Choose a doctor and time.';
-    } catch {
-      if (booking.open && version === bookingVersion) feedback.textContent = 'The doctor directory could not load.';
+      if (preferred) {
+        doctor.value = preferred.id;
+        await loadSlots({ slotId: proposal?.slot_id, startsAt });
+      } else if (!roster.length) feedback.textContent = 'No doctors have been provisioned.';
+      else if (proposal || doctorId) feedback.textContent = 'The selected doctor is unavailable. Choose another doctor.';
+    } catch (error) {
+      if (booking.open && revision === bookingVersion) feedback.textContent = error.status === 401 ?
+        'Your session ended. Close this form and sign in again.' : 'The doctor directory could not load.';
     }
   }
 
-  document.getElementById('manualBookingButton').addEventListener('click', event => {
-    event.stopPropagation();
-    open();
-  });
-  document.getElementById('manualBookingClose').addEventListener('click', () => booking.close());
+  byId('manualBookingButton').addEventListener('click', () => open());
+  byId('manualBookingClose').addEventListener('click', () => booking.close());
   booking.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
-  booking.addEventListener('close', () => { bookingVersion++; slotVersion++; });
+  booking.addEventListener('close', () => { bookingVersion++; slotVersion++; available = []; reviewSlot = null; });
   specialty.addEventListener('change', () => { feedback.textContent = ''; showDoctors(); loadSlots(); });
   doctor.addEventListener('change', () => { feedback.textContent = ''; loadSlots(); });
   date.addEventListener('change', () => { feedback.textContent = ''; loadSlots(); });
+  slot.addEventListener('change', () => { reviewButton.disabled = !slot.value; });
+  reviewButton.addEventListener('click', showReview);
+  byId('bookingEdit').addEventListener('click', () => { selectionMode(); slot.focus(); });
+  timezone.addEventListener('change', () => {
+    const selected = available.find(item => item.id === slot.value);
+    time.setZone(timezone.value);
+    date.min = time.localDay(Date.now());
+    if (selected) date.value = time.localDay(selected.startsAt);
+    else if (date.value < date.min) date.value = date.min;
+    loadSlots({ slotId: selected?.id });
+  });
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (saving || !slot.value) return;
-    const desired = slot.value;
+    if (saving || committed) return;
+    if (!reviewSlot) { showReview(); return; }
+    const desired = reviewSlot;
     saving = true;
     submit.disabled = true;
-    const close = document.getElementById('manualBookingClose');
+    submit.textContent = 'Confirming…';
+    const close = byId('manualBookingClose');
     close.disabled = true;
+    byId('bookingEdit').disabled = true;
     try {
-      const user = await auth.ensureUser();
-      if (!user || user.role !== 'patient') {
-        feedback.textContent = 'A signed-in patient account is required to confirm this booking.';
+      const user = await auth.currentUser();
+      if (user?.role !== 'patient' || user.id !== bookingUser) {
+        feedback.textContent = 'Your session ended or changed. Close this form and sign in to start again.';
+        submit.hidden = true;
         return;
       }
-      const path = editing ? '/appointments/' + editing + '/reschedule' : '/appointments';
-      const { appointment } = await auth.request(path, { slotId: desired });
-      if (!appointment?.id || appointment.status !== 'scheduled') throw new Error('Unexpected booking result');
-      feedback.textContent = 'Confirmed · ' + appointment.id + ' · ' + appointment.doctorName + ' · ' + formatTime(appointment.startsAt);
-      slot.value = '';
-      slot.disabled = true;
+      const endpoint = editing ? '/appointments/' + editing + '/reschedule' : '/appointments';
+      const { appointment } = await auth.request(endpoint, { slotId: desired });
+      if (!appointment?.id || appointment.status !== 'scheduled') throw new Error('Unexpected reservation result');
+      committed = true;
+      review.hidden = true;
+      submit.hidden = true;
+      feedback.textContent = 'Confirmed · ' + appointment.id + ' · ' + appointment.doctorName + ' · ' + time.format(appointment.startsAt);
       window.dispatchEvent(new Event('cityhealth-appointments-changed'));
-      if (document.getElementById('bookingOverlay').classList.contains('is-open')) {
-        window.closeBookingFlow?.();
-      }
+      if (byId('bookingOverlay').classList.contains('is-open')) window.closeBookingFlow?.();
     } catch (error) {
-      if (error.status === 409) await loadSlots();
-      feedback.textContent = error.status === 409 ? 'That time is no longer available, or this booking can no longer be changed.' :
-        error.status === 401 ? 'Your session ended. Sign in and try again.' : 'The reservation could not be confirmed.';
+      if (error.status === 409) {
+        selectionMode();
+        await loadSlots();
+        feedback.textContent = 'That time is unavailable or the appointment has changed. Review a current slot.';
+      } else {
+        feedback.textContent = error.status === 401 ? 'Your session ended. Close this form and sign in again.' :
+          'The reservation could not be confirmed. Check your appointments before retrying.';
+        if (error.status === 401) submit.hidden = true;
+      }
     } finally {
       saving = false;
       close.disabled = false;
-      submit.disabled = slot.disabled;
+      byId('bookingEdit').disabled = false;
+      submit.disabled = !reviewSlot || committed;
+      submit.textContent = editing ? 'Confirm reschedule' : 'Confirm booking';
     }
   });
 
-  function button(label, action) {
-    const control = document.createElement('button');
-    control.type = 'button';
-    control.className = 'btn btn-outline';
-    control.textContent = label;
-    control.addEventListener('click', action);
-    return control;
-  }
+  function close() { if (booking.open && !saving) booking.close(); }
 
-  async function refresh() {
-    const version = ++historyVersion;
-    try {
-      const { appointments } = await auth.request('/appointments');
-      if (!history.open || version !== historyVersion) return;
-      list.replaceChildren();
-      historyStatus.textContent = appointments.length ? '' : 'No appointments yet.';
-      for (const item of appointments) {
-        const row = document.createElement('li');
-        const title = document.createElement('strong');
-        title.textContent = item.id + ' · ' + (historyUser.role === 'doctor' ? item.patientName : item.doctorName);
-        const details = document.createElement('p');
-        details.textContent = formatTime(item.startsAt) + ' · ' + item.status.replace('_', ' ');
-        row.append(title, details);
-        if (item.status === 'scheduled' && item.startsAt > Date.now()) {
-          if (historyUser.role === 'patient') row.append(button('Reschedule', () => open({ appointment: item })));
-          row.append(button('Cancel appointment', async () => {
-            if (!window.confirm('Cancel appointment ' + item.id + '?')) return;
-            try {
-              await auth.request('/appointments/' + item.id + '/cancel', {});
-              await refresh();
-            } catch { historyStatus.textContent = 'This appointment could not be cancelled.'; }
-          }));
-        }
-        if (item.consultation?.canJoin) {
-          row.append(button('Join consultation', () => window.CityHealthConsultation.open(item.id, historyUser)));
-        } else if (item.consultation?.status === 'scheduled') {
-          const opens = document.createElement('p');
-          opens.textContent = 'Consultation opens ' + formatTime(item.consultation.opensAt);
-          row.append(opens);
-        }
-        list.append(row);
-      }
-    } catch {
-      if (history.open && version === historyVersion) historyStatus.textContent = 'Unable to load appointments. Sign in and try again.';
-    }
-  }
-
-  document.getElementById('appointmentsButton').addEventListener('click', async () => {
-    if (history.open) return;
-    try {
-      historyUser = await auth.ensureUser();
-      if (!historyUser) return;
-      historyStatus.textContent = 'Loading appointments…';
-      list.replaceChildren();
-      profile.hidden = historyUser.role !== 'patient';
-      profile.elements.name.value = historyUser.displayName;
-      document.getElementById('appointmentProfileStatus').textContent = '';
-      history.showModal();
-      if (historyUser.role === 'administrator') historyStatus.textContent = 'This account does not have clinical record access.';
-      else await refresh();
-    } catch {
-      document.getElementById('cityhealthAccountStatus').textContent = 'Appointment history is temporarily unavailable.';
-    }
-  });
-  document.getElementById('appointmentsClose').addEventListener('click', () => history.close());
-  document.getElementById('appointmentsRefresh').addEventListener('click', () => {
-    if (historyUser?.role !== 'administrator') refresh();
-  });
-  profile.addEventListener('submit', async event => {
-    event.preventDefault();
-    const message = document.getElementById('appointmentProfileStatus');
-    try {
-      const { patient } = await auth.request('/patients/me', { name: profile.elements.name.value.trim() });
-      profile.elements.name.value = patient.name;
-      message.textContent = 'Profile saved.';
-    } catch { message.textContent = 'The profile could not be saved.'; }
-  });
-  window.addEventListener('cityhealth-appointments-changed', () => {
-    if (history.open && historyUser?.role !== 'administrator') refresh();
-  });
-  function close() { if (history.open) history.close(); }
-  return { openProposal: proposal => open({ proposal }), close };
+  return { open, openSelection: selection => open(selection), openProposal: proposal => open({ proposal }), close };
 })();

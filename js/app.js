@@ -35,9 +35,10 @@ function buildWaveform() {
 
 function animateWaveform() {
   const bars = document.querySelectorAll('#waveform .bar');
-  if (!bars.length) return;
+  if (!bars.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   let tick = 0;
   setInterval(() => {
+    if (!isWidgetOpen) return;
     tick++;
     bars.forEach((bar, i) => {
       const base   = WAVE_HEIGHTS[(i + tick) % BAR_COUNT];
@@ -54,12 +55,12 @@ const AGENT_LINES = {
   find: [
     '"Hi! I\'m your AI health assistant. How can I help you today?"',
     '"Could you describe your symptoms so I can find the right doctor for you?"',
-    '"Based on your symptoms, I recommend Dr. Anil Kumar — General Physician, available today at 10:30 AM. Shall I confirm?"',
+    '"For this demo, you can explore general physicians in the directory."',
   ],
   book: [
     '"Hi! I can help you book an appointment. Which doctor or department are you looking for?"',
-    '"Dr. Anil Kumar has slots at 10:00 AM, 10:30 AM, and 11:00 AM tomorrow. Which works best?"',
-    '"Great — booking confirmed for Dr. Anil Kumar at 10:30 AM tomorrow. You\'ll receive an SMS confirmation shortly."',
+    '"Use the doctor directory to find published appointment times."',
+    '"Choose a doctor and review an available slot to make a reservation."',
   ],
 };
 const USER_LINES = {
@@ -77,7 +78,7 @@ let agentLineIdx = 0;
 let isWidgetOpen = false;
 
 /* DOM refs (populated after DOMContentLoaded) */
-let widgetCard, fabBtn, fabBadge, widgetClose, openWidgetBtn, tabBtns;
+let widgetCard, fabBtn, widgetClose, openWidgetBtn, tabBtns;
 
 function setWidgetState(state) {
   widgetState = state;
@@ -257,7 +258,6 @@ function advanceDemoLine() {
 async function openWidget() {
   isWidgetOpen = true;
   widgetCard.classList.add('is-open');
-  fabBadge.style.display = 'none';
 
   agentLineIdx = 0;
   document.getElementById('agentTranscript').textContent = AGENT_LINES[activeTab][0];
@@ -268,10 +268,14 @@ async function openWidget() {
   const patient = CITYHEALTH_CONFIG.LIVE_AGENT ? await window.CityHealthAuth.patient() : null;
   if (!isWidgetOpen) return;
   if (patient) {
+    document.getElementById('widgetModeText').textContent = 'Open the full voice booking flow for appointment selection.';
+    document.getElementById('agentTranscript').textContent = 'Connecting to HealthBook AI…';
+    document.getElementById('userTranscript').textContent = '';
     if (!window.cityHealthAgent) initAgoraAgent();
     if (window.cityHealthAgent) await window.cityHealthAgent.start('widget');
     else setWidgetState('speaking');
   } else {
+    document.getElementById('widgetModeText').textContent = 'Scripted demo. Live availability is in the doctor directory.';
     if (CITYHEALTH_CONFIG.LIVE_AGENT) showConnectionBanner('Live voice requires a patient account. Demo mode is available.', 'warn');
     setWidgetState('speaking');
   }
@@ -304,88 +308,9 @@ function switchTab(tab) {
   setWidgetState('speaking');
 }
 
-/* ============================================================
-   Widget: Confirm booking
-   ============================================================ */
-function onConfirm() {
-  document.getElementById('agentTranscript').textContent =
-    '"You selected Dr. Anil Kumar at 10:30 AM. ' +
-    'This demo does not reserve a slot."';
-  setWidgetState('listening');
-
-  const badge = document.querySelector('.rc-rating');
-  if (badge) badge.style.background = '#EAF3DE';
-
-  const confirmBtn = document.getElementById('confirmBtn');
-  if (confirmBtn) {
-    confirmBtn.textContent      = '✓ Selected';
-    confirmBtn.style.background = '#3B6D11';
-    confirmBtn.disabled         = true;
-  }
-}
-
-/* ============================================================
-   Widget: Other slots
-   ============================================================ */
-function onOtherSlots() {
-  document.getElementById('agentTranscript').textContent =
-    '"Dr. Anil Kumar also has slots at 11:00 AM and 5:30 PM tomorrow. ' +
-    'Would you prefer morning or evening?"';
-  setWidgetState('listening');
-}
-
-/* ============================================================
-   Scroll: active nav link
-   ============================================================ */
-function updateActiveNav() {
-  const sections = document.querySelectorAll('section[id], div[id]');
-  const navLinks = document.querySelectorAll('.nav-links a');
-  let current    = '';
-  sections.forEach(sec => {
-    if (window.scrollY >= sec.offsetTop - 80) current = sec.id;
-  });
-  navLinks.forEach(link => {
-    const href = link.getAttribute('href').replace('#', '');
-    link.classList.toggle('active', href === current);
-  });
-}
-
-
-
-/* ============================================================
-   Home page navigation: department tiles
-   ============================================================ */
-function scrollToElementById(id) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-}
-
-function scrollToDepartmentDoctors(deptKey) {
-  const target = document.querySelector(`[data-dept-card="${deptKey}"]`);
-  if (!target) return;
-
-  document.querySelectorAll('.doctor-dept-card.is-selected').forEach(card => {
-    card.classList.remove('is-selected');
-  });
-
-  target.classList.add('is-selected');
-  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  target.focus({ preventScroll: true });
-
-  window.clearTimeout(window.__cityHealthDeptHighlightTimer);
-  window.__cityHealthDeptHighlightTimer = window.setTimeout(() => {
-    target.classList.remove('is-selected');
-  }, 2600);
-}
-
-/* ============================================================
-   Initialise
-   ============================================================ */
 document.addEventListener('DOMContentLoaded', () => {
   widgetCard    = document.getElementById('widgetCard');
   fabBtn        = document.getElementById('fabBtn');
-  fabBadge      = document.getElementById('fabBadge');
   widgetClose   = document.getElementById('widgetClose');
   openWidgetBtn = document.getElementById('openWidgetBtn');
   tabBtns       = document.querySelectorAll('.wc-tab');
@@ -409,16 +334,9 @@ document.addEventListener('DOMContentLoaded', () => {
   /* CTA "Open Voice Agent" */
   if (openWidgetBtn) {
     openWidgetBtn.addEventListener('click', () => {
-      openWidget();
-      widgetCard.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    });
-  }
-
-  /* Hero "Call AI Agent" button */
-  const callBtn = document.getElementById('callBtn');
-  if (callBtn) {
-    callBtn.addEventListener('click', () => {
-      alert('Connecting to CityHealth AI Agent…\n\nDial: 1800 267 4400');
+      if (typeof CityHealthAgora !== 'undefined') CityHealthAgora.resumeAudioContext();
+      if (!isWidgetOpen) openWidget();
+      widgetClose.focus();
     });
   }
 
@@ -428,25 +346,6 @@ document.addEventListener('DOMContentLoaded', () => {
   /* Tab buttons */
   tabBtns.forEach(btn => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-  });
-
-  /* Booking actions */
-  document.getElementById('confirmBtn')?.addEventListener('click', onConfirm);
-  document.getElementById('otherSlotsBtn')?.addEventListener('click', onOtherSlots);
-
-  /* Active nav on scroll */
-  window.addEventListener('scroll', updateActiveNav, { passive: true });
-
-  /* Home page tile navigation */
-  document.getElementById('scrollDoctorsTile')?.addEventListener('click', () => scrollToElementById('departments'));
-  document.getElementById('scrollLabTile')?.addEventListener('click', () => scrollToElementById('lab-tests'));
-  document.getElementById('viewAllDepartmentsBtn')?.addEventListener('click', () => scrollToElementById('departments'));
-  document.querySelectorAll('[data-dept-target]').forEach(tile => {
-    tile.addEventListener('click', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      scrollToDepartmentDoctors(tile.dataset.deptTarget);
-    });
   });
 
   /* Initial state */

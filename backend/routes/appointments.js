@@ -32,6 +32,33 @@ function appointmentRoutes({ appointments, consultations, clock }) {
     next(matching(value, bookingPattern) ? undefined : new HttpError(404, 'Appointment not found.'));
   });
 
+  router.get('/public/directory', rateLimit(90, 60000), (req, res) => {
+    const { specialty } = req.query;
+    if (specialty !== undefined && !matching(specialty, accountId)) throw new HttpError(400, 'Invalid specialty.');
+    const now = clock();
+    const doctors = appointments.doctors(specialty ?? null).map(doctor => ({
+      ...doctor,
+      nextAvailableAt: appointments.available(doctor.id, now, now + 31 * day, 1)[0]?.startsAt ?? null,
+    }));
+    res.json({ doctors, specialties: appointments.specialties() });
+  });
+  router.get('/public/doctors/:doctorId/availability', rateLimit(90, 60000), (req, res) => {
+    const { doctorId } = req.params;
+    if (!matching(doctorId, accountId) || !appointments.doctor(doctorId)) {
+      throw new HttpError(404, 'Doctor not found.');
+    }
+    const from = parseDay(req.query.from);
+    const to = parseDay(req.query.to);
+    if (to <= from || to - from > 3 * day) throw new HttpError(400, 'Invalid date range.');
+    const starts = appointments.available(doctorId, from, to).map(slot => slot.startsAt);
+    res.json({ starts });
+  });
+  router.get('/doctors/me', requireRole('doctor'), (req, res) => {
+    const doctor = appointments.doctor(req.session.user.id);
+    if (!doctor) throw new HttpError(404, 'Doctor profile not found.');
+    res.json({ doctor });
+  });
+
   router.get('/specialties', requireRole(), (_req, res) => res.json({ specialties: appointments.specialties() }));
   router.get('/directory', requireRole(), (req, res) => {
     const { specialty } = req.query;

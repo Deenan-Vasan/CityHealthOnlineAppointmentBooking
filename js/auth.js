@@ -7,6 +7,8 @@ window.CityHealthAuth = (() => {
   const accountButton = document.getElementById('cityhealthAccount');
   const submitButton = form.querySelector('button[type="submit"]');
   let pendingSignIn;
+  let displayedIdentity;
+  let displayedUser = null;
 
   async function request(path, body, { keepalive = false } = {}) {
     const options = { credentials: 'same-origin', cache: 'no-store', keepalive };
@@ -17,6 +19,7 @@ window.CityHealthAuth = (() => {
     }
     const response = await fetch('/api' + path, options);
     if (!response.ok) {
+      if (response.status === 401 && path !== '/auth/login') showAccount(null);
       const error = new Error('CityHealth request failed.');
       error.status = response.status;
       throw error;
@@ -26,6 +29,11 @@ window.CityHealthAuth = (() => {
 
   function showAccount(user) {
     accountButton.textContent = user ? 'Sign out' : 'Sign in';
+    displayedUser = user;
+    const identity = user ? user.id + ':' + user.role : null;
+    if (displayedIdentity === identity) return;
+    displayedIdentity = identity;
+    window.dispatchEvent(new CustomEvent('cityhealth-session', { detail: user }));
   }
 
   async function currentUser() {
@@ -53,6 +61,8 @@ window.CityHealthAuth = (() => {
       form.onsubmit = async event => {
         event.preventDefault();
         submitButton.disabled = true;
+        submitButton.textContent = 'Signing in…';
+        feedback.textContent = '';
         // Keep the modal open while a login is in flight so the response cannot
         // set an authenticated cookie after the user dismissed the dialog.
         const preventCancel = event => event.preventDefault();
@@ -72,6 +82,7 @@ window.CityHealthAuth = (() => {
         } finally {
           form.elements.password.value = '';
           submitButton.disabled = false;
+          submitButton.textContent = 'Sign in';
           cancelButton.disabled = false;
           dialog.removeEventListener('cancel', preventCancel);
         }
@@ -111,6 +122,7 @@ window.CityHealthAuth = (() => {
         document.getElementById('s1PatientName').textContent = 'Patient';
         document.getElementById('s1PatientId').textContent = '';
         showAccount(null);
+        if (window.location.pathname === '/dashboard') window.location.replace('/');
       } else {
         await signIn(false);
       }
@@ -120,5 +132,5 @@ window.CityHealthAuth = (() => {
   });
   currentUser().catch(() => {});
 
-  return { patient, ensureUser, request };
+  return { patient, ensureUser, request, currentUser, displayedUser: () => displayedUser };
 })();

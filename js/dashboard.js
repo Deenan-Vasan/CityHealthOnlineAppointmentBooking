@@ -1,0 +1,302 @@
+'use strict';
+
+(() => {
+  if (window.location.pathname !== '/dashboard') return;
+  const byId = id => document.getElementById(id);
+  const auth = window.CityHealthAuth;
+  const time = window.CityHealthTime;
+  const status = byId('dashboardStatus');
+  const upcoming = byId('dashboardUpcoming');
+  const today = byId('dashboardToday');
+  const past = byId('dashboardPast');
+  const profile = byId('dashboardProfile');
+  const details = byId('appointmentDetails');
+  const detailStatus = byId('appointmentDetailsStatus');
+  const facts = byId('appointmentFacts');
+  const detailActions = byId('appointmentDetailActions');
+  const zone = byId('dashboardTimezone');
+  let user;
+  let records = [];
+  let viewedId;
+  let listRevision = 0;
+  let detailsRevision = 0;
+
+  const endpoint = id => '/appointments/' + encodeURIComponent(id);
+  function button(label, action, primary = false) {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.className = 'btn ' + (primary ? 'btn-primary' : 'btn-outline');
+    control.textContent = label;
+    control.addEventListener('click', action);
+    return control;
+  }
+
+  function text(element, message) {
+    const node = document.createElement(element);
+    node.textContent = message;
+    return node;
+  }
+
+  function appointmentStatus(item) {
+    const state = item.consultation?.status || item.status;
+    if (['ready', 'in_progress'].includes(state) && item.consultation?.rtcConfigured === false) return 'Video unavailable';
+    return ({
+      scheduled: 'Scheduled', ready: 'Available to join', in_progress: 'In progress',
+      completed: 'Completed', cancelled: 'Cancelled', no_show: 'No-show',
+    })[state] || 'Status unavailable';
+  }
+
+  function statusBadge(item) {
+    const badge = text('span', appointmentStatus(item));
+    badge.className = 'site-badge';
+    badge.dataset.kind = item.status === 'scheduled' ? 'active' : 'neutral';
+    return badge;
+  }
+
+  function wipe(message) {
+    listRevision++;
+    detailsRevision++;
+    records = [];
+    if (!user && !message) return;
+    user = null;
+    viewedId = null;
+    upcoming.replaceChildren();
+    today.replaceChildren();
+    past.replaceChildren();
+    facts.replaceChildren();
+    detailActions.replaceChildren();
+    if (details.open) details.close();
+    window.CityHealthConsultation.close();
+    profile.reset();
+    profile.hidden = true;
+    byId('dashboardMrn').textContent = '';
+    byId('dashboardRole').textContent = '';
+    byId('dashboardTitle').textContent = 'Appointments';
+    byId('dashboardSubtitle').textContent = '';
+    byId('dashboardProfileSummary').textContent = '';
+    byId('dashboardBook').hidden = true;
+    byId('dashboardTodaySection').hidden = true;
+    status.textContent = message || 'Your session ended. Sign in to see appointments.';
+    status.append(' ', button('Sign in', initialize, true));
+  }
+
+  function card(item) {
+    const row = document.createElement('article');
+    row.className = 'site-appointment';
+    const data = document.createElement('div');
+    const counterparty = user.role === 'doctor' ? item.patientName : item.doctorName;
+    const heading = text('h3', counterparty);
+    const schedule = text('p', time.format(item.startsAt) + ' · Online consultation');
+    data.append(heading, schedule, text('p', item.id + ' · ' + item.specialty), statusBadge(item));
+    const actions = document.createElement('div');
+    actions.className = 'site-actions';
+    actions.append(button('View details', () => openDetails(item.id)));
+    if (item.consultation?.canJoin) actions.append(button('Join consultation', () => join(item.id), true));
+    row.append(data, actions);
+    return row;
+  }
+
+  function fill(target, items, message) {
+    if (items.length) target.replaceChildren(...items.map(card));
+    else target.replaceChildren(text('p', message));
+  }
+
+  function render() {
+    if (!user) return;
+    const now = Date.now();
+    const todayKey = time.localDay(now);
+    const doctorView = user.role === 'doctor';
+    const todayAppointments = doctorView ? records.filter(item => time.localDay(item.startsAt) === todayKey) : [];
+    const represented = new Set(todayAppointments.map(item => item.id));
+    const active = item => item.status === 'scheduled' && item.endsAt > now && !represented.has(item.id);
+    fill(today, todayAppointments.sort((a, b) => a.startsAt - b.startsAt), 'No assigned appointments today.');
+    fill(upcoming, records.filter(active).sort((a, b) => a.startsAt - b.startsAt), 'No upcoming appointments.');
+    fill(past, records.filter(item => !represented.has(item.id) && !active(item)), 'No appointment history yet.');
+  }
+
+  async function refresh() {
+    if (!user) return;
+    const sequence = ++listRevision;
+    status.textContent = 'Loading appointments…';
+    try {
+      const { appointments } = await auth.request('/appointments');
+      if (sequence !== listRevision || !user) return;
+      records = appointments;
+      status.textContent = '';
+      render();
+    } catch (error) {
+      if (sequence !== listRevision) return;
+      if (error.status === 401 || error.status === 403) wipe();
+      else status.textContent = 'Appointments could not load. Select Refresh to try again.';
+    }
+  }
+
+  async function join(id) {
+    if (!user) return;
+    status.textContent = 'Checking your consultation access…';
+    try {
+      const { consultation } = await auth.request(endpoint(id) + '/consultation');
+      if (!user) return;
+      if (!consultation.canJoin) {
+        await refresh();
+        status.textContent = 'This consultation is no longer available to join.';
+        if (details.open && viewedId === id) openDetails(id);
+        return;
+      }
+      if (details.open) details.close();
+      status.textContent = '';
+      await window.CityHealthConsultation.open(id, user);
+    } catch (error) {
+      if (error.status === 401 || error.status === 403) wipe();
+      else status.textContent = 'The consultation could not be opened. Refresh the appointment and try again.';
+    }
+  }
+
+  function addFacts(item, history) {
+    const entries = [
+      ['Booking ID', item.id], ['Doctor', item.doctorName], ['Specialty', item.specialty],
+      ['Type', 'Online consultation'], ['Scheduled', time.format(item.startsAt)], ['Time zone', time.displayZone()],
+      ['Status', appointmentStatus(item)],
+    ];
+    if (user.role === 'doctor') entries.splice(2, 0, ['Patient', item.patientName]);
+    if (!item.consultation?.canJoin && item.consultation?.status === 'scheduled') {
+      entries.push(['Join window opens', time.format(item.consultation.opensAt)]);
+    }
+    if (history.length) {
+      const last = history.at(-1);
+      entries.push(['Latest update', last.action.replaceAll('_', ' ') + ' · ' + time.format(last.occurredAt)]);
+    }
+    facts.replaceChildren(...entries.flatMap(([key, value]) => [text('dt', key), text('dd', value)]));
+  }
+
+  function detailControls(item) {
+    const controls = [];
+    if (item.consultation?.canJoin) controls.push(button('Join consultation', () => join(item.id), true));
+    if (item.status === 'scheduled' && item.startsAt > Date.now() && item.consultation?.status !== 'in_progress') {
+      if (user.role === 'patient') controls.push(button('Reschedule', () => {
+        details.close();
+        window.CityHealthAppointments.open({ appointment: item });
+      }));
+      let confirmed = false;
+      const cancel = button('Cancel appointment', async () => {
+        if (!confirmed) {
+          detailStatus.textContent = 'Cancel appointment ' + item.id + '? The time will be released.';
+          cancel.textContent = 'Confirm cancellation';
+          confirmed = true;
+          return;
+        }
+        cancel.disabled = true;
+        try {
+          await auth.request(endpoint(item.id) + '/cancel', {});
+          if (details.open && viewedId === item.id && user) {
+            await openDetails(item.id);
+            if (details.open && viewedId === item.id) detailStatus.textContent = 'Appointment cancelled.';
+          }
+          await refresh();
+        } catch (error) {
+          if (error.status === 401 || error.status === 403) wipe();
+          else if (viewedId === item.id) {
+            detailStatus.textContent = 'This appointment could not be cancelled. Refresh to check its current status.';
+            cancel.disabled = false;
+          }
+        }
+      });
+      controls.push(cancel);
+    }
+    detailActions.replaceChildren(...controls);
+  }
+
+  async function openDetails(id) {
+    if (!user) return;
+    const sequence = ++detailsRevision;
+    viewedId = id;
+    facts.replaceChildren();
+    detailActions.replaceChildren();
+    detailStatus.textContent = 'Loading appointment details…';
+    if (!details.open) details.showModal();
+    try {
+      const { appointment, history } = await auth.request(endpoint(id));
+      if (sequence !== detailsRevision || !user || !details.open) return;
+      detailStatus.textContent = '';
+      addFacts(appointment, history);
+      detailControls(appointment);
+    } catch (error) {
+      if (sequence !== detailsRevision) return;
+      if (error.status === 401 || error.status === 403) wipe();
+      else detailStatus.textContent = 'These appointment details are unavailable.';
+    }
+  }
+
+  async function initialize() {
+    try {
+      const signedIn = user ? await auth.currentUser() : await auth.ensureUser();
+      if (!signedIn || !['patient', 'doctor'].includes(signedIn.role)) {
+        wipe('Sign in with a patient or doctor account to view this dashboard.');
+        return;
+      }
+      user = signedIn;
+      const doctorView = user.role === 'doctor';
+      byId('dashboardRole').textContent = doctorView ? 'Doctor dashboard' : 'Patient dashboard';
+      byId('dashboardTitle').textContent = 'Welcome, ' + user.displayName;
+      byId('dashboardSubtitle').textContent = doctorView ? 'Review your assigned schedule and consultations.' :
+        'Manage your appointments and join your online consultations.';
+      byId('dashboardBook').hidden = doctorView;
+      byId('dashboardTodaySection').hidden = !doctorView;
+      byId('dashboardProfileSummary').textContent = user.displayName;
+      document.title = (doctorView ? 'Doctor dashboard' : 'Patient dashboard') + ' | CityHealth AI';
+      time.fillSelect(zone);
+      const profilePath = doctorView ? '/doctors/me' : '/patients/me/record';
+      const profileUser = user;
+      await Promise.all([
+        refresh(),
+        auth.request(profilePath).then(payload => {
+          if (user !== profileUser) return;
+          if (doctorView) byId('dashboardProfileSummary').textContent = payload.doctor.name + ' · ' + payload.doctor.specialty;
+          else {
+            profile.elements.name.value = payload.patient.name;
+            byId('dashboardMrn').textContent = payload.patient.mrn;
+            profile.hidden = false;
+          }
+        }).catch(error => {
+          if (error.status === 401 || error.status === 403) wipe();
+          else if (user === profileUser) byId('dashboardProfileSummary').textContent = 'Profile could not load.';
+        }),
+      ]);
+    } catch {
+      wipe('The dashboard is temporarily unavailable.');
+    }
+  }
+
+  byId('dashboardBook').addEventListener('click', () => window.CityHealthAppointments.open());
+  byId('dashboardRefresh').addEventListener('click', refresh);
+  byId('appointmentDetailsClose').addEventListener('click', () => details.close());
+  details.addEventListener('close', () => {
+    detailsRevision++;
+    viewedId = null;
+    facts.replaceChildren();
+    detailActions.replaceChildren();
+  });
+  zone.addEventListener('change', () => time.setZone(zone.value));
+  window.addEventListener('cityhealth-time-zone', render);
+  window.addEventListener('cityhealth-appointments-changed', refresh);
+  window.addEventListener('cityhealth-session', event => { if (!event.detail && user) wipe(); });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) { wipe(); initialize(); }
+  });
+  profile.addEventListener('submit', async event => {
+    event.preventDefault();
+    const feedback = byId('dashboardProfileStatus');
+    try {
+      const { patient } = await auth.request('/patients/me', { name: profile.elements.name.value.trim() });
+      if (!user) return;
+      profile.elements.name.value = patient.name;
+      byId('dashboardProfileSummary').textContent = patient.name;
+      byId('dashboardTitle').textContent = 'Welcome, ' + patient.name;
+      feedback.textContent = 'Profile saved.';
+    } catch (error) {
+      if (error.status === 401 || error.status === 403) wipe();
+      else feedback.textContent = 'The profile could not be saved.';
+    }
+  });
+  initialize();
+})();

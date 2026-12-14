@@ -3,41 +3,40 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CityHealth — AI Health Support Portal</title>
+  <title>CityHealth AI | Healthcare appointments</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/tabler-icons.min.css" />
   <link rel="stylesheet" href="css/styles.css" />
   <link rel="stylesheet" href="css/booking.css" />
+  <link rel="stylesheet" href="css/portal.css" />
 
   <!-- Agora RTC Web SDK v4 -->
   <script src="https://download.agora.io/sdk/release/AgoraRTC_N-4.24.3.js"></script>
 </head>
 <body>
 
-  <!-- ══════════════════════════════════════════
-       HOME PAGE
-  ══════════════════════════════════════════ -->
+  <a class="site-skip" href="#mainContent">Skip to content</a>
+  <header class="site-header">
+    <div class="site-shell site-header-inner">
+      <a class="site-brand" href="/" aria-label="CityHealth home">
+        <span class="site-mark" aria-hidden="true"><i class="ti ti-heart-rate-monitor"></i></span>
+        <span>CityHealth<span class="site-brand-ai"> AI</span></span>
+      </a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="/" data-home-link>Home</a>
+        <a href="/#find-doctors">Find doctors</a>
+        <a href="/dashboard" id="appointmentsButton" data-dashboard-link>Appointments</a>
+        <a href="/#about">About</a>
+      </nav>
+      <div class="site-account"><button class="btn btn-outline" type="button" id="cityhealthAccount">Sign in</button></div>
+      <p class="site-account-status" id="cityhealthAccountStatus" role="status"></p>
+    </div>
+  </header>
 
-  <nav class="nav practo-nav practo-lite-nav">
-    <div class="nav-logo">
-      <div class="logo-mark"><i class="ti ti-heart-rate-monitor"></i></div>
-      <div class="logo-text">CityHealth</div>
-    </div>
-    <div class="nav-links">
-      <a href="#departments" class="active">Find Doctors</a>
-      <a href="#lab-tests">Lab Tests</a>
-      <a href="#records">Health Records</a>
-    </div>
-    <div class="nav-cta practo-nav-cta">
-      <span class="location-pill"><i class="ti ti-map-pin"></i> Bengaluru <i class="ti ti-chevron-down"></i></span>
-      <button type="button" class="btn btn-outline" id="cityhealthAccount">Sign in</button>
-      <button type="button" class="btn btn-outline" id="appointmentsButton">My appointments</button>
-      <span id="cityhealthAccountStatus" role="status"></span>
-    </div>
-  </nav>
-
-  <dialog id="cityhealthSignIn" class="ch-auth-dialog" aria-labelledby="cityhealthSignInTitle">
+  <dialog id="cityhealthSignIn" class="ch-auth-dialog site-dialog" aria-labelledby="cityhealthSignInTitle">
     <form id="cityhealthSignInForm">
+      <div class="site-dialog-icon" aria-hidden="true"><i class="ti ti-lock"></i></div>
       <h2 id="cityhealthSignInTitle">Sign in to CityHealth</h2>
+      <p>Use your provisioned patient or doctor account to manage appointments.</p>
       <label>Username <input name="username" autocomplete="username" maxlength="64" required autofocus></label>
       <label>Password <input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
       <p id="cityhealthSignInFeedback" role="alert"></p>
@@ -48,38 +47,32 @@
     </form>
   </dialog>
 
-  <dialog id="manualBooking" class="ch-auth-dialog" aria-labelledby="manualBookingTitle">
+  <dialog id="manualBooking" class="ch-auth-dialog site-dialog site-booking-dialog" aria-labelledby="manualBookingTitle">
     <form id="manualBookingForm">
-      <h2 id="manualBookingTitle">Choose an appointment time</h2>
-      <label>Specialty <select name="specialty"></select></label>
-      <label>Doctor <select name="doctor" required></select></label>
-      <label>Date (UTC) <input name="date" type="date" required></label>
-      <label>Time (UTC) <select name="slot" required></select></label>
+      <h2 id="manualBookingTitle">Book an appointment</h2>
+      <label class="site-filter">Time zone <select id="bookingTimezoneSelect"></select></label>
+      <div id="bookingSelections" class="site-form-grid">
+        <label>Specialty <select name="specialty" required></select></label>
+        <label>Doctor <select name="doctor" required></select></label>
+        <label>Appointment date <input name="date" type="date" required></label>
+        <label>Available time <select name="slot" required></select></label>
+      </div>
+      <section id="bookingReview" class="site-review" hidden aria-labelledby="bookingReviewTitle">
+        <h3 id="bookingReviewTitle" tabindex="-1">Review your appointment</h3>
+        <p id="bookingReviewDetails"></p>
+        <button type="button" class="btn btn-outline" id="bookingEdit">Change selection</button>
+      </section>
       <p id="manualBookingFeedback" role="status"></p>
       <div class="ch-auth-actions">
         <button type="button" class="btn btn-outline" id="manualBookingClose">Close</button>
-        <button type="submit" class="btn btn-primary">Confirm booking</button>
+        <button type="button" class="btn btn-primary" id="bookingReviewButton">Review appointment</button>
+        <button type="submit" class="btn btn-primary" hidden>Confirm booking</button>
       </div>
     </form>
   </dialog>
 
-  <dialog id="appointmentsDialog" class="ch-auth-dialog ch-appointments" aria-labelledby="appointmentsTitle">
-    <h2 id="appointmentsTitle">My appointments</h2>
-    <form id="appointmentProfile" hidden>
-      <label>Display name <input name="name" maxlength="80" required></label>
-      <button type="submit" class="btn btn-outline">Save profile</button>
-      <p id="appointmentProfileStatus" role="status"></p>
-    </form>
-    <p id="appointmentsStatus" role="status"></p>
-    <ul id="appointmentsList"></ul>
-    <div class="ch-auth-actions">
-      <button type="button" class="btn btn-outline" id="appointmentsRefresh">Refresh</button>
-      <button type="button" class="btn btn-primary" id="appointmentsClose">Close</button>
-    </div>
-  </dialog>
-
-  <dialog id="consultationDialog" class="ch-auth-dialog ch-appointments" aria-labelledby="consultationTitle">
-    <h2 id="consultationTitle">Consultation</h2>
+  <dialog id="consultationDialog" class="ch-auth-dialog site-dialog ch-appointments" aria-labelledby="consultationTitle">
+    <h2 id="consultationTitle">Online consultation</h2>
     <p id="consultationStatus" role="status"></p>
     <div id="consultationRemoteVideo" aria-label="Other participant video"></div>
     <div class="ch-auth-actions">
@@ -89,155 +82,121 @@
     </div>
   </dialog>
 
-  <main class="home-page practo-home practo-three-tile-home">
-    <section class="practo-search-hero" id="find-doctor">
-      <div class="practo-search-row">
-        <div class="practo-location-box"><i class="ti ti-map-pin"></i><span>Bengaluru</span></div>
-        <div class="practo-search-box"><i class="ti ti-search"></i><span>Search doctors, clinics, specialties...</span></div>
+  <dialog id="directoryDialog" class="ch-auth-dialog site-dialog" aria-labelledby="directoryDoctor">
+    <h2 id="directoryDoctor"></h2>
+    <p id="directorySpecialty"></p>
+    <label>Appointment date <input type="date" id="directoryDate"></label>
+    <p id="directoryTimezone"></p>
+    <p id="directorySlotStatus" role="status"></p>
+    <div id="directorySlots" class="site-slot-list"></div>
+    <button type="button" class="btn btn-outline" id="directoryClose">Close</button>
+  </dialog>
+
+  <dialog id="appointmentDetails" class="ch-auth-dialog site-dialog" aria-labelledby="appointmentDetailsTitle">
+    <h2 id="appointmentDetailsTitle">Appointment details</h2>
+    <p id="appointmentDetailsStatus" role="status"></p>
+    <dl id="appointmentFacts" class="site-facts"></dl>
+    <div id="appointmentDetailActions" class="site-actions"></div>
+    <button type="button" class="btn btn-outline" id="appointmentDetailsClose">Close</button>
+  </dialog>
+
+  <main class="site-home" id="mainContent" tabindex="-1">
+    <section class="site-hero" aria-labelledby="heroTitle">
+      <div class="site-shell site-hero-grid">
+        <div class="site-hero-copy">
+          <p class="site-kicker"><span></span> Healthcare appointment demo</p>
+          <h1 id="heroTitle">A simpler way to <em>book care.</em></h1>
+          <p class="site-lede">Find a doctor, choose a time that works for you, and manage your appointments in one place.</p>
+          <div class="site-actions">
+            <button type="button" class="btn btn-primary" id="manualBookingButton"><i class="ti ti-calendar-plus" aria-hidden="true"></i> Book appointment</button>
+            <button type="button" class="btn btn-outline" id="openWidgetBtn"><i class="ti ti-microphone" aria-hidden="true"></i> Talk to HealthBook AI</button>
+          </div>
+        </div>
+        <figure class="site-hero-image">
+          <img src="/assets/cityhealth-consultation.jpg" width="1320" height="990" alt="Illustrative scene of a doctor listening to a patient in a clinic" fetchpriority="high">
+          <figcaption class="site-image-caption"><i class="ti ti-video" aria-hidden="true"></i><span>Online consultations<small>Join from your appointment dashboard</small></span></figcaption>
+        </figure>
       </div>
     </section>
 
-    <section class="home-main-tiles" id="tiles">
-      <article class="home-service-card appointment-card" id="navBookBtn">
-        <div class="service-visual service-ai"><i class="ti ti-robot"></i></div>
-        <div class="service-body">
-          <h2>Book an Online Appointment</h2>
-          <p>Talk to HealthBook AI or choose a time manually.</p>
-          <span class="service-link">Talk to Agent <i class="ti ti-arrow-right"></i></span>
-        </div>
-        <button type="button" class="btn btn-outline" id="manualBookingButton">Choose a time manually</button>
-      </article>
-
-      <article class="home-service-card doctors-card" id="scrollDoctorsTile">
-        <div class="service-visual service-doc"><i class="ti ti-stethoscope"></i></div>
-        <div class="service-body">
-          <h2>Find Doctors</h2>
-          <p>Browse verified doctors department wise.</p>
-          <span class="service-link green">Explore Doctors <i class="ti ti-arrow-right"></i></span>
-        </div>
-      </article>
-
-      <article class="home-service-card lab-card" id="scrollLabTile">
-        <div class="service-visual service-lab"><i class="ti ti-test-pipe"></i></div>
-        <div class="service-body">
-          <h2>Lab Test</h2>
-          <p>Book trusted lab tests at home.</p>
-          <span class="service-link purple">Book a Test <i class="ti ti-arrow-right"></i></span>
-        </div>
-      </article>
+    <section class="site-shell site-benefits" aria-label="Booking benefits">
+      <div><i class="ti ti-calendar-check" aria-hidden="true"></i><span><strong>Available times</strong><small>See published slots before you book</small></span></div>
+      <div><i class="ti ti-adjustments-horizontal" aria-hidden="true"></i><span><strong>Flexible scheduling</strong><small>Reschedule or cancel eligible appointments</small></span></div>
+      <div><i class="ti ti-lock" aria-hidden="true"></i><span><strong>Private appointment access</strong><small>Details for you and your assigned doctor</small></span></div>
     </section>
 
-    <section class="department-section" id="departments">
-      <div class="section-row">
-        <div>
-          <h2>Find doctors by department</h2>
-          <p>Choose a department and book with doctors from the project data.</p>
-        </div>
-        <button class="link-btn" id="viewAllDepartmentsBtn">View all departments <i class="ti ti-arrow-right"></i></button>
+    <section class="site-shell site-section" id="find-doctors" aria-labelledby="directoryTitle">
+      <div class="site-section-heading">
+        <div><p class="site-kicker">Doctor directory</p><h2 id="directoryTitle">Find a doctor</h2><p>Explore the demo directory by specialty and check published appointment times.</p></div>
+        <label class="site-filter">Specialty <select id="directoryFilter"><option value="">All specialties</option></select></label>
       </div>
-      <div class="department-grid practo-dept-grid">
-        <div class="dept-tile" data-dept-target="general-physician"><div class="dept-icon blue"><i class="ti ti-user-heart"></i></div><h3>General Physician</h3><p>3 Doctors</p><span>Fever, cough, headache, body pain</span><i class="ti ti-arrow-right"></i></div>
-        <div class="dept-tile" data-dept-target="ent-specialist"><div class="dept-icon teal"><i class="ti ti-ear"></i></div><h3>ENT Specialist</h3><p>3 Doctors</p><span>Ear, nose, throat and sinus issues</span><i class="ti ti-arrow-right"></i></div>
-        <div class="dept-tile" data-dept-target="dermatologist"><div class="dept-icon pink"><i class="ti ti-face-id"></i></div><h3>Dermatologist</h3><p>3 Doctors</p><span>Skin, hair, nails and rashes</span><i class="ti ti-arrow-right"></i></div>
-        <div class="dept-tile" data-dept-target="orthopaedic"><div class="dept-icon purple"><i class="ti ti-bone"></i></div><h3>Orthopaedic</h3><p>4 Doctors</p><span>Joints, bones, muscles and back pain</span><i class="ti ti-arrow-right"></i></div>
-        <div class="dept-tile" data-dept-target="gynaecologist"><div class="dept-icon rose"><i class="ti ti-baby-carriage"></i></div><h3>Gynaecologist</h3><p>3 Doctors</p><span>Women's health and pregnancy care</span><i class="ti ti-arrow-right"></i></div>
-        <div class="dept-tile" data-dept-target="cardiologist"><div class="dept-icon red"><i class="ti ti-heartbeat"></i></div><h3>Cardiologist</h3><p>3 Doctors</p><span>Heart, chest pain and BP concerns</span><i class="ti ti-arrow-right"></i></div>
+      <p class="site-status" id="directoryStatus" role="status">Loading doctors…</p>
+      <div class="site-doctors" id="directoryDoctors"></div>
+    </section>
+
+    <section class="site-band" aria-labelledby="howTitle">
+      <div class="site-shell site-section">
+        <div class="site-section-heading"><div><p class="site-kicker">How it works</p><h2 id="howTitle">From searching to joining</h2></div></div>
+        <ol class="site-steps">
+          <li><i class="ti ti-stethoscope" aria-hidden="true"></i><h3>Choose a doctor</h3><p>Browse specialties or ask HealthBook AI to help narrow your search.</p></li>
+          <li><i class="ti ti-calendar-time" aria-hidden="true"></i><h3>Pick a time</h3><p>Review an available slot and confirm it with your patient account.</p></li>
+          <li><i class="ti ti-device-laptop" aria-hidden="true"></i><h3>Join online</h3><p>Open your appointment when its consultation window is available.</p></li>
+        </ol>
       </div>
     </section>
 
-    <section class="doctor-dept-section" id="doctor-departments">
-      <div class="section-row">
-        <div>
-          <h2>Doctors department wise</h2>
-          <p>Shown from the same doctor dataset used in the booking flow.</p>
-        </div>
-      </div>
-      <div class="doctor-dept-grid">
-        <article class="doctor-dept-card" data-dept-card="general-physician" tabindex="-1"><h3><i class="ti ti-user-heart"></i> General Physician</h3><div class="doctor-mini"><b>Dr. Anil Kumar</b><span>★ 4.8 · ₹500 · 12 yrs</span></div><div class="doctor-mini"><b>Dr. Priya Sharma</b><span>★ 4.6 · ₹450 · 8 yrs</span></div><div class="doctor-mini"><b>Dr. Rajan Das</b><span>★ 4.7 · ₹500 · 15 yrs</span></div></article>
-        <article class="doctor-dept-card" data-dept-card="ent-specialist" tabindex="-1"><h3><i class="ti ti-ear"></i> ENT Specialist</h3><div class="doctor-mini"><b>Dr. Sunita Rao</b><span>★ 4.9 · ₹700 · 18 yrs</span></div><div class="doctor-mini"><b>Dr. Vikram Joshi</b><span>★ 4.5 · ₹650 · 10 yrs</span></div><div class="doctor-mini"><b>Dr. Nandini Pillai</b><span>★ 4.7 · ₹700 · 14 yrs</span></div></article>
-        <article class="doctor-dept-card" data-dept-card="dermatologist" tabindex="-1"><h3><i class="ti ti-face-id"></i> Dermatologist</h3><div class="doctor-mini"><b>Dr. Meera Iyer</b><span>★ 4.8 · ₹800 · 11 yrs</span></div><div class="doctor-mini"><b>Dr. Sanjay Kapoor</b><span>★ 4.6 · ₹750 · 9 yrs</span></div><div class="doctor-mini"><b>Dr. Lakshmi Suresh</b><span>★ 4.7 · ₹800 · 13 yrs</span></div></article>
-        <article class="doctor-dept-card" data-dept-card="orthopaedic" tabindex="-1"><h3><i class="ti ti-bone"></i> Orthopaedic</h3><div class="doctor-mini"><b>Dr. Rajiv Menon</b><span>★ 4.9 · ₹900 · 20 yrs</span></div><div class="doctor-mini"><b>Dr. Amit Bose</b><span>★ 4.6 · ₹850 · 12 yrs</span></div><div class="doctor-mini"><b>Dr. Kavya Rao</b><span>★ 4.7 · ₹900 · 16 yrs</span></div></article>
-        <article class="doctor-dept-card" data-dept-card="gynaecologist" tabindex="-1"><h3><i class="ti ti-baby-carriage"></i> Gynaecologist</h3><div class="doctor-mini"><b>Dr. Priya Nair</b><span>★ 4.9 · ₹900 · 14 yrs</span></div><div class="doctor-mini"><b>Dr. Rekha Sharma</b><span>★ 4.7 · ₹850 · 12 yrs</span></div><div class="doctor-mini"><b>Dr. Anjali Verma</b><span>★ 4.6 · ₹900 · 10 yrs</span></div></article>
-        <article class="doctor-dept-card" data-dept-card="cardiologist" tabindex="-1"><h3><i class="ti ti-heartbeat"></i> Cardiologist</h3><div class="doctor-mini"><b>Dr. Suresh Pillai</b><span>★ 4.9 · ₹1200 · 22 yrs</span></div><div class="doctor-mini"><b>Dr. Naresh Gupta</b><span>★ 4.7 · ₹1100 · 18 yrs</span></div><div class="doctor-mini"><b>Dr. Vidya Krishnan</b><span>★ 4.8 · ₹1200 · 15 yrs</span></div></article>
+    <section class="site-shell site-section" id="about" aria-labelledby="aboutTitle">
+      <div class="site-about">
+        <div class="site-about-icon" aria-hidden="true"><i class="ti ti-video"></i></div>
+        <div><p class="site-kicker">Online consultations</p><h2 id="aboutTitle">Your appointment, wherever you are</h2>
+        <p>CityHealth AI demonstrates appointment scheduling and role-based access. Use synthetic information only. The demo does not provide medical care.</p>
+        <a class="btn btn-primary" href="/dashboard" data-dashboard-link>Go to appointments <i class="ti ti-arrow-right" aria-hidden="true"></i></a></div>
       </div>
     </section>
-
-    <section class="lab-home-section" id="lab-tests">
-      <div><i class="ti ti-test-pipe"></i></div>
-      <div><h2>Lab tests at home</h2><p>Book trusted lab tests and health checks. This tile is ready for your lab test flow.</p></div>
-      <button class="btn btn-primary">Book Lab Test</button>
-    </section>
-
-    <section class="home-stats">
-      <div><i class="ti ti-shield-check"></i><strong>19+</strong><span>Verified Doctors</span></div>
-      <div><i class="ti ti-users"></i><strong>5 Lakh+</strong><span>Happy Patients</span></div>
-      <div><i class="ti ti-calendar-check"></i><strong>1 Lakh+</strong><span>Appointments Booked</span></div>
-      <div><i class="ti ti-star"></i><strong>4.7/5</strong><span>Patient Rating</span></div>
-    </section>
-
-    <footer class="cityhealth-footer" id="records">
-      <div class="cityhealth-footer-grid">
-        <div class="cityhealth-footer-col">
-          <h4>CityHealth</h4>
-          <a href="#">About</a>
-          <a href="#">Blog</a>
-          <a href="#">Careers</a>
-          <a href="#">Press</a>
-          <a href="#">Contact Us</a>
-        </div>
-        <div class="cityhealth-footer-col">
-          <h4>For patients</h4>
-          <a href="#departments">Search for doctors</a>
-          <a href="#find-doctor">Search for clinics</a>
-          <a href="#find-doctor">Search for hospitals</a>
-          <a href="#lab-tests">Book Diagnostic Tests</a>
-          <a href="#lab-tests">Book Full Body Checkups</a>
-          <a href="#">Health Records</a>
-          <a href="#">Read health articles</a>
-          <a href="#">Health app</a>
-        </div>
-        <div class="cityhealth-footer-col">
-          <h4>For doctors</h4>
-          <a href="#doctor-departments">CityHealth Profile</a>
-          <h4 class="footer-subtitle">For clinics</h4>
-          <a href="#">CityHealth Reach</a>
-          <a href="#">Clinic Dashboard</a>
-          <a href="#">CityHealth Pro</a>
-        </div>
-        <div class="cityhealth-footer-col">
-          <h4>For hospitals</h4>
-          <a href="#">Hospital Profile</a>
-          <a href="#">CityHealth Reach</a>
-          <a href="#">CityHealth Drive</a>
-          <h4 class="footer-subtitle">For corporates</h4>
-          <a href="#">Wellness Plans</a>
-        </div>
-        <div class="cityhealth-footer-col">
-          <h4>More</h4>
-          <a href="#">Help</a>
-          <a href="#">Developers</a>
-          <a href="#">Privacy Policy</a>
-          <a href="#">Terms & Conditions</a>
-          <a href="#">Healthcare Directory</a>
-        </div>
-        <div class="cityhealth-footer-col">
-          <h4>Social</h4>
-          <a href="#">Facebook</a>
-          <a href="#">Twitter</a>
-          <a href="#">LinkedIn</a>
-          <a href="#">YouTube</a>
-          <a href="#">GitHub</a>
-        </div>
-      </div>
-      <div class="cityhealth-footer-brand">
-        <span class="cityhealth-footer-dot"></span>
-        <span>CityHealth</span>
-        <span class="cityhealth-footer-dot"></span>
-      </div>
-      <div class="cityhealth-footer-copy">Copyright © 2026, CityHealth. All rights reserved.</div>
-    </footer>
-
   </main>
+
+  <main class="site-shell site-dashboard" id="dashboardContent" tabindex="-1" hidden>
+    <header class="site-dash-head">
+      <div><p class="site-kicker" id="dashboardRole"></p><h1 id="dashboardTitle" tabindex="-1">Appointments</h1><p id="dashboardSubtitle"></p></div>
+      <div class="site-actions"><button class="btn btn-primary" type="button" id="dashboardBook" hidden><i class="ti ti-calendar-plus" aria-hidden="true"></i> Book new appointment</button></div>
+    </header>
+    <div class="site-dash-layout">
+      <aside class="site-dash-side">
+        <section class="site-card" aria-labelledby="profileTitle">
+          <p class="site-kicker">Your account</p><h2 id="profileTitle">Profile</h2><p id="dashboardProfileSummary"></p>
+          <form id="dashboardProfile" hidden>
+            <p class="site-mrn"><span>Medical record number</span> <strong id="dashboardMrn"></strong></p>
+            <label>Display name <input name="name" maxlength="80" required></label>
+            <button type="submit" class="btn btn-outline">Save profile</button>
+            <p id="dashboardProfileStatus" role="status"></p>
+          </form>
+        </section>
+        <section class="site-card" aria-labelledby="timezoneTitle">
+          <h2 id="timezoneTitle">Time zone</h2>
+          <label class="site-filter">Display appointments in <select id="dashboardTimezone"></select></label>
+        </section>
+      </aside>
+      <div class="site-dash-main">
+        <section class="site-card" id="dashboardTodaySection" aria-labelledby="dashboardTodayTitle" hidden>
+          <h2 id="dashboardTodayTitle">Today’s appointments</h2><div id="dashboardToday"></div>
+        </section>
+        <section class="site-card" aria-labelledby="dashboardUpcomingTitle">
+          <div class="site-card-heading"><h2 id="dashboardUpcomingTitle">Upcoming appointments</h2><button class="btn btn-outline" type="button" id="dashboardRefresh">Refresh</button></div>
+          <p class="site-status" id="dashboardStatus" role="status">Checking your session…</p>
+          <div id="dashboardUpcoming"></div>
+        </section>
+        <section class="site-card" aria-labelledby="dashboardPastTitle"><h2 id="dashboardPastTitle">Appointment history</h2><div id="dashboardPast"></div></section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="site-shell site-footer-inner">
+      <a class="site-brand" href="/"><span class="site-mark" aria-hidden="true"><i class="ti ti-heart-rate-monitor"></i></span><span>CityHealth<span class="site-brand-ai"> AI</span></span></a>
+      <p>Healthcare appointment demonstration</p>
+      <nav aria-label="Footer"><a href="/#find-doctors">Find doctors</a><a href="/dashboard" data-dashboard-link>Appointments</a><a href="/#about">About</a></nav>
+    </div>
+  </footer>
 
   <!-- Floating voice widget -->
   <div class="widget-wrap" id="voiceWidget">
@@ -280,16 +239,14 @@
           </div>
           <div class="mic-hint" id="micHint">Tap to speak when ready</div>
         </div>
-        <div class="rec-label"><i class="ti ti-sparkles"></i> Recommended by AI</div>
         <div class="rec-card">
           <div class="rc-top">
-            <div class="rc-avatar">AK</div>
-            <div><div class="rc-name">Dr. Anil Kumar</div><div class="rc-spec">General Physician · Today 10:30 AM</div></div>
-            <span class="rc-rating"><i class="ti ti-star-filled"></i> 4.8</span>
+            <div class="rc-avatar" aria-hidden="true"><i class="ti ti-calendar-event"></i></div>
+            <div><div class="rc-name">Ready to choose a time?</div><div class="rc-spec" id="widgetModeText">Open the voice booking flow or browse available doctors.</div></div>
           </div>
           <div class="rc-actions">
-            <button class="rc-btn rc-confirm" id="widgetBookBtn">Start full booking</button>
-            <button class="rc-btn rc-alt" id="otherSlotsBtn">Other slots</button>
+            <button class="rc-btn rc-confirm" id="widgetBookBtn">Start voice booking</button>
+            <a class="rc-btn rc-alt" href="/#find-doctors">Find doctors</a>
           </div>
         </div>
       </div>
@@ -297,14 +254,13 @@
     </div>
     <div class="fab-wrap">
       <button class="fab" id="fabBtn" aria-label="Open voice assistant"><i class="ti ti-microphone"></i></button>
-      <div class="fab-badge" id="fabBadge">2</div>
     </div>
   </div>
 
   <!-- ══════════════════════════════════════════
        BOOKING FLOW OVERLAY
   ══════════════════════════════════════════ -->
-  <div class="booking-overlay" id="bookingOverlay" aria-hidden="true">
+  <div class="booking-overlay" id="bookingOverlay" aria-hidden="true" inert>
 
     <!-- Shared header -->
     <header class="bf-header">
@@ -448,7 +404,7 @@
             <div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div>
             <div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div>
           </div>
-          <div class="vf-agent-bubble" id="s3AgentBubble">"Based on your symptoms I recommend Dr. Anil Kumar, General Physician. Shall I proceed?"</div>
+          <div class="vf-agent-bubble" id="s3AgentBubble">"Doctor recommendations will appear here."</div>
           <div class="vf-user-row"><span class="vf-you-label"><i class="ti ti-user"></i> You</span><span class="vf-user-text" id="s3UserText">Listening for your response…</span></div>
 
           <!-- Department + multi-doctor list -->
@@ -488,7 +444,7 @@
             <div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div>
             <div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div>
           </div>
-          <div class="vf-agent-bubble" id="s4AgentBubble">"Dr. Kumar has morning slots at 10:00, 10:30, and 11:00 AM, and evening slots at 5:00 and 5:30 PM tomorrow. Which would you prefer?"</div>
+          <div class="vf-agent-bubble" id="s4AgentBubble">"Choose an available appointment time."</div>
           <div class="vf-user-row"><span class="vf-you-label"><i class="ti ti-user"></i> You</span><span class="vf-user-text" id="s4UserText">Listening for your preference…</span></div>
 
           <!-- Calendar + slots (rendered by JS) -->
@@ -561,7 +517,7 @@
             <h2 class="confirm-title">Appointment selection</h2>
             <p class="confirm-sub">No appointment has been reserved.</p>
             <div class="confirm-card">
-              <div class="confirm-row"><span class="confirm-label"><i class="ti ti-user-md"></i> Doctor</span><span class="confirm-value" id="cDocName">Dr. Anil Kumar</span></div>
+              <div class="confirm-row"><span class="confirm-label"><i class="ti ti-user-md"></i> Doctor</span><span class="confirm-value" id="cDocName">—</span></div>
               <div class="confirm-row"><span class="confirm-label"><i class="ti ti-stethoscope"></i> Specialty</span><span class="confirm-value" id="cDocSpec">General Physician</span></div>
               <div class="confirm-row"><span class="confirm-label"><i class="ti ti-building-hospital"></i> Clinic</span><span class="confirm-value">City Health Clinic</span></div>
               <div class="confirm-row"><span class="confirm-label"><i class="ti ti-calendar"></i> Date</span><span class="confirm-value" id="cDate">Tomorrow, 28 May 2026</span></div>
@@ -593,11 +549,14 @@
   <!-- CityHealth Agora integration (load order matters) -->
   <script src="js/config.js"></script>
   <script src="js/auth.js"></script>
+  <script src="js/time.js"></script>
   <script src="js/agora.js"></script>
   <script src="js/app.js"></script>
   <script src="js/booking.js"></script>
   <script src="js/consultation.js"></script>
   <script src="js/appointments.js"></script>
+  <script src="js/portal.js"></script>
+  <script src="js/dashboard.js"></script>
 
 <!-- CityHealth call screen split layout: conversation + dynamic context widget -->
 <style id="cityHealthSplitConversationUiStyles">
