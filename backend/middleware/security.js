@@ -62,6 +62,10 @@ function errors(logger) {
       const status = [400, 413, 415].includes(err.status) ? err.status : 400;
       return res.status(status).json({ error: 'Invalid request.' });
     }
+    if (err.code === 'ERR_SQLITE_ERROR' && [5, 6].includes(err.errcode & 255)) {
+      res.set('Retry-After', '1');
+      return res.status(503).json({ error: 'The booking service is busy. Try again shortly.' });
+    }
     logger.error('CityHealth internal request failure');
     res.status(500).json({ error: 'An internal error occurred.' });
   };

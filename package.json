@@ -1,12 +1,13 @@
 {
   "name": "cityhealth-portal",
   "version": "1.0.0",
-  "description": "CityHealth AI Voice Health Support Portal \u2014 Agora Conversational AI demo",
+  "description": "CityHealth AI Voice Health Support Portal — Agora Conversational AI demo",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "db": "node scripts/cityhealth-db.js"
   },
   "dependencies": {
     "agora-token": "^2.0.5",
@@ -16,7 +17,7 @@
     "node-fetch": "^2.7.0"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.13.0"
   },
   "overrides": {
     "qs": "^6.17.2"

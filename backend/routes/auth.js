@@ -19,7 +19,7 @@ function authRoutes(auth, stopRoom) {
     res.json({ user });
   }));
 
-  router.get('/session', requireRole(), (req, res) => res.json({ user: req.session.user }));
+  router.get('/session', requireRole(), (req, res) => res.json({ user: auth.publicUser(req.session.user) }));
 
   router.post('/logout', asyncRoute(async (req, res) => {
     const rooms = req.session ? [...req.session.rooms.values()] : [];

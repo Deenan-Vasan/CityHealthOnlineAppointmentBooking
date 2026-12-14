@@ -9,20 +9,30 @@ const { createRtcService } = require('./services/rtc');
 const { createAgentService } = require('./services/agent');
 const { authRoutes } = require('./routes/auth');
 const { clinicRoutes } = require('./routes/clinic');
+const { createStore } = require('./db/store');
+const { createConsultations } = require('./services/consultations');
+const { accountRoutes } = require('./routes/accounts');
+const { appointmentRoutes } = require('./routes/appointments');
 const { voiceRoutes } = require('./routes/voice');
 
 const root = path.resolve(__dirname, '..');
 const assets = [
   'index.html', 'css/styles.css', 'css/booking.css',
-  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js',
+  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation.js',
 ];
 
-function createApp({ config, transport, logger = console, clock = Date.now }) {
+function createApp({ config, transport, logger = console, clock = Date.now,
+  store = createStore({ clock, developmentAccounts: config.accounts }),
+}) {
   const app = express();
   const api = express.Router();
-  const auth = createAuth({ ...config, clock });
+  const { accounts, appointments, db } = store;
   const rtc = createRtcService(config.agora, clock);
-  const agent = createAgentService({ config: config.agora, rtc, transport, clock });
+  const consultations = createConsultations({
+    db, accounts, appointments, rtc, clock, appId: config.agora.appId, avatarUid: config.agora.avatarUid,
+  });
+  const auth = createAuth({ ...config, accounts, clock, onRevoke: consultations.revokeSession });
+  const agent = createAgentService({ config: config.agora, rtc, transport, clock, appointments });
 
   app.disable('x-powered-by');
   app.set('query parser', 'simple');
@@ -59,7 +69,8 @@ function createApp({ config, transport, logger = console, clock = Date.now }) {
   api.use(express.json({ limit: '8kb', inflate: false }));
   api.use(auth.read);
   api.use('/auth', authRoutes(auth, agent.stopRoom));
-  api.use(clinicRoutes(), voiceRoutes({
+  api.use(accountRoutes({ accounts, auth }), appointmentRoutes({ appointments, consultations, clock }));
+  api.use(clinicRoutes({ accounts, appointments, clock }), voiceRoutes({
     rtc, agent, clock, appId: config.agora.appId, voiceEnabled: config.agora.enabled,
   }));
   api.get('/health', (_req, res) => res.json({ status: 'ok' }));

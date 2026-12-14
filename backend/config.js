@@ -1,5 +1,7 @@
 'use strict';
 
+const path = require('node:path');
+
 const roles = ['patient', 'doctor', 'administrator'];
 const accountId = /^[a-zA-Z0-9_-]{1,64}$/;
 const passwordHash = /^[a-f0-9]{32}:[a-f0-9]{64}$/;
@@ -70,7 +72,8 @@ function loadConfig(env) {
   if (!secureCookie && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
     throw new Error('Use secure cookies on non-loopback hosts');
   }
-  return { port, host, secureCookie, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON), agora };
+  return { port, host, secureCookie, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON),
+    databasePath: path.resolve(env.CITYHEALTH_DATABASE_PATH || path.join(__dirname, '..', 'data', 'cityhealth.sqlite')), agora };
 }
 
-module.exports = { loadConfig, accountId };
+module.exports = { loadConfig, loadAccounts, accountId };

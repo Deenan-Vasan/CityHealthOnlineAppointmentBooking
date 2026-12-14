@@ -8,8 +8,8 @@ window.CityHealthAuth = (() => {
   const submitButton = form.querySelector('button[type="submit"]');
   let pendingSignIn;
 
-  async function request(path, body) {
-    const options = { credentials: 'same-origin', cache: 'no-store' };
+  async function request(path, body, { keepalive = false } = {}) {
+    const options = { credentials: 'same-origin', cache: 'no-store', keepalive };
     if (body !== undefined) {
       options.method = 'POST';
       options.headers = { 'Content-Type': 'application/json', 'X-CityHealth-Request': '1' };
@@ -85,6 +85,8 @@ window.CityHealthAuth = (() => {
     return pendingSignIn;
   }
 
+  async function ensureUser() { return await currentUser() || await signIn(false); }
+
   async function patient() {
     try {
       const current = await currentUser();
@@ -99,6 +101,8 @@ window.CityHealthAuth = (() => {
   accountButton.addEventListener('click', async () => {
     try {
       if (await currentUser()) {
+        window.CityHealthConsultation?.close();
+        window.CityHealthAppointments?.close();
         // Close both voice experiences before revoking the session.
         await Promise.allSettled([window.cityHealthAgent?.stop(), window.closeBookingFlow?.()]);
         await request('/auth/logout', {});
@@ -116,5 +120,5 @@ window.CityHealthAuth = (() => {
   });
   currentUser().catch(() => {});
 
-  return { patient };
+  return { patient, ensureUser, request };
 })();

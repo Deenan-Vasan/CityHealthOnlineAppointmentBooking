@@ -1349,3 +1349,16 @@ body {
 .ch-auth-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 .verified-badge[hidden] { display: none; }
+
+.ch-appointments { width: min(620px, calc(100% - 32px)); max-height: 85dvh; overflow: auto; }
+#appointmentsList { list-style: none; margin: 12px 0; padding: 0; }
+#appointmentsList li { padding: 12px 0; border-top: 1px solid #d4dce5; }
+#appointmentsList button { margin: 6px 6px 0 0; }
+#appointmentProfile[hidden], #consultationComplete[hidden] { display: none; }
+#consultationRemoteVideo:not(:empty) { aspect-ratio: 16 / 9; background: #142235; margin: 12px 0; }
+
+@media (max-width: 580px) {
+  .practo-lite-nav .location-pill { display: none; }
+  .practo-lite-nav .nav-cta { flex-wrap: wrap; justify-content: flex-end; }
+  .practo-lite-nav .nav-cta .btn { padding: 6px 9px; }
+}

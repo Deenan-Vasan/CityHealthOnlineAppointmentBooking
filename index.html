@@ -30,6 +30,7 @@
     <div class="nav-cta practo-nav-cta">
       <span class="location-pill"><i class="ti ti-map-pin"></i> Bengaluru <i class="ti ti-chevron-down"></i></span>
       <button type="button" class="btn btn-outline" id="cityhealthAccount">Sign in</button>
+      <button type="button" class="btn btn-outline" id="appointmentsButton">My appointments</button>
       <span id="cityhealthAccountStatus" role="status"></span>
     </div>
   </nav>
@@ -50,16 +51,42 @@
   <dialog id="manualBooking" class="ch-auth-dialog" aria-labelledby="manualBookingTitle">
     <form id="manualBookingForm">
       <h2 id="manualBookingTitle">Choose an appointment time</h2>
+      <label>Specialty <select name="specialty"></select></label>
       <label>Doctor <select name="doctor" required></select></label>
-      <label>Date <input name="date" type="date" required></label>
-      <label>Time <select name="slot" required></select></label>
-      <p>This is a preview. Selecting a time does not reserve it.</p>
+      <label>Date (UTC) <input name="date" type="date" required></label>
+      <label>Time (UTC) <select name="slot" required></select></label>
       <p id="manualBookingFeedback" role="status"></p>
       <div class="ch-auth-actions">
         <button type="button" class="btn btn-outline" id="manualBookingClose">Close</button>
-        <button type="submit" class="btn btn-primary">Review selection</button>
+        <button type="submit" class="btn btn-primary">Confirm booking</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="appointmentsDialog" class="ch-auth-dialog ch-appointments" aria-labelledby="appointmentsTitle">
+    <h2 id="appointmentsTitle">My appointments</h2>
+    <form id="appointmentProfile" hidden>
+      <label>Display name <input name="name" maxlength="80" required></label>
+      <button type="submit" class="btn btn-outline">Save profile</button>
+      <p id="appointmentProfileStatus" role="status"></p>
+    </form>
+    <p id="appointmentsStatus" role="status"></p>
+    <ul id="appointmentsList"></ul>
+    <div class="ch-auth-actions">
+      <button type="button" class="btn btn-outline" id="appointmentsRefresh">Refresh</button>
+      <button type="button" class="btn btn-primary" id="appointmentsClose">Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="consultationDialog" class="ch-auth-dialog ch-appointments" aria-labelledby="consultationTitle">
+    <h2 id="consultationTitle">Consultation</h2>
+    <p id="consultationStatus" role="status"></p>
+    <div id="consultationRemoteVideo" aria-label="Other participant video"></div>
+    <div class="ch-auth-actions">
+      <button type="button" class="btn btn-outline" id="consultationCamera">Turn camera on</button>
+      <button type="button" class="btn btn-outline" id="consultationComplete" hidden>Complete consultation</button>
+      <button type="button" class="btn btn-primary" id="consultationClose">Leave consultation</button>
+    </div>
   </dialog>
 
   <main class="home-page practo-home practo-three-tile-home">
@@ -569,6 +596,8 @@
   <script src="js/agora.js"></script>
   <script src="js/app.js"></script>
   <script src="js/booking.js"></script>
+  <script src="js/consultation.js"></script>
+  <script src="js/appointments.js"></script>
 
 <!-- CityHealth call screen split layout: conversation + dynamic context widget -->
 <style id="cityHealthSplitConversationUiStyles">

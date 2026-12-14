@@ -10,6 +10,17 @@ function canAccessAppointment(user, appointment) {
      (user?.role === 'doctor' && user.id === appointment.doctorId));
 }
 
+function allocateIdentities(avatarUid) {
+  const occupied = new Set([avatarUid]);
+  function uid() {
+    let value;
+    do { value = randomInt(1, 0xffffffff + 1); } while (occupied.has(value));
+    occupied.add(value);
+    return value;
+  }
+  return { participantUid: uid(), doctorUid: uid(), agentUid: uid(), avatarUid };
+}
+
 function createRtcService(config, clock = Date.now) {
   function requireEnabled() {
     if (!config.rtcEnabled) throw new HttpError(503, 'Live voice is unavailable.');
@@ -17,17 +28,10 @@ function createRtcService(config, clock = Date.now) {
 
   function reserveRoom(session, flow) {
     requireEnabled();
-    const occupied = new Set([config.avatarUid]);
-    const uid = () => {
-      let value;
-      do { value = randomInt(1, 0xffffffff + 1); } while (occupied.has(value));
-      occupied.add(value);
-      return value;
-    };
     return {
+      ...allocateIdentities(config.avatarUid),
       id: randomBytes(16).toString('hex'),
-      channel: 'cityhealth-' + randomBytes(16).toString('hex'),
-      participantUid: uid(), agentUid: uid(), avatarUid: config.avatarUid, flow,
+      channel: 'cityhealth-' + randomBytes(16).toString('hex'), flow,
       expiresAt: Math.min(session.expiresAt, clock() + 60 * 60 * 1000),
     };
   }
@@ -51,4 +55,4 @@ function createRtcService(config, clock = Date.now) {
   return { reserveRoom, sign };
 }
 
-module.exports = { createRtcService, canAccessAppointment };
+module.exports = { createRtcService, canAccessAppointment, allocateIdentities };

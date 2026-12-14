@@ -1,0 +1,136 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { test } = require('node:test');
+
+class Element extends EventTarget {
+  constructor() {
+    super();
+    this.open = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.textContent = '';
+    this.value = '';
+    this.options = [];
+    this.validity = { valid: true };
+  }
+  replaceChildren(...options) { this.options = options; this.value = options[0]?.value || ''; }
+  showModal() { this.open = true; }
+  close() { this.open = false; this.dispatchEvent(new Event('close')); }
+}
+
+async function flush() { await new Promise(resolve => setImmediate(resolve)); }
+
+test('an AI slot proposal only preselects availability and confirmation waits on the committed booking', async () => {
+  const elements = new Map();
+  const document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, new Element());
+      return elements.get(id);
+    },
+  };
+  const form = document.getElementById('manualBookingForm');
+  form.elements = Object.fromEntries(['specialty', 'doctor', 'date', 'slot'].map(name => [name, new Element()]));
+  form.reset = () => { for (const field of Object.values(form.elements)) field.value = ''; };
+  form.querySelector = () => document.getElementById('submit');
+  document.getElementById('bookingOverlay').classList = { contains: () => false };
+  const profile = document.getElementById('appointmentProfile');
+  profile.elements = { name: new Element() };
+  const window = new EventTarget();
+  const requested = [];
+  let acknowledgeReservation;
+  const startsAt = Date.now() + 86400000;
+  window.CityHealthAuth = {
+    ensureUser: async () => ({ role: 'patient' }),
+    request: async (endpoint, body) => {
+      requested.push({ endpoint, body });
+      if (endpoint === '/directory') return { doctors: [{ id: 'synthetic-doc', name: 'Synthetic Doctor', specialtyId: 'general' }] };
+      if (endpoint === '/specialties') return { specialties: [{ id: 'general', name: 'General' }] };
+      if (endpoint.startsWith('/doctors/')) return { slots: [{ id: 'slot-fixture', startsAt }] };
+      if (endpoint === '/appointments') return new Promise(resolve => { acknowledgeReservation = resolve; });
+      throw new Error('Unexpected browser request');
+    },
+  };
+  const context = vm.createContext({
+    document, window, Event, URLSearchParams, Option: function (label, value) { Object.assign(this, { label, value }); },
+  });
+  vm.runInContext(fs.readFileSync(require.resolve('../js/appointments.js'), 'utf8'), context);
+  await window.CityHealthAppointments.openProposal({
+    doctor_id: 'synthetic-doc', slot_id: 'slot-fixture', starts_at: new Date(startsAt).toISOString(),
+  });
+  assert.equal(form.elements.slot.value, 'slot-fixture');
+  assert.ok(requested.every(request => request.body === undefined));
+  const feedback = document.getElementById('manualBookingFeedback');
+  assert.doesNotMatch(feedback.textContent, /Confirmed/);
+
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  await flush();
+  assert.equal(requested.at(-1).endpoint, '/appointments');
+  assert.equal(requested.at(-1).body.slotId, 'slot-fixture');
+  assert.deepEqual(Object.keys(requested.at(-1).body), ['slotId']);
+  assert.doesNotMatch(feedback.textContent, /Confirmed/);
+  acknowledgeReservation({ appointment: { id: 'CH-fixture', doctorName: 'Synthetic Doctor', startsAt, status: 'scheduled' } });
+  await flush();
+  assert.match(feedback.textContent, /Confirmed · CH-fixture/);
+});
+
+test('consultation UI publishes microphone, limits remote media to the assigned peer, renews, and leaves', async () => {
+  const elements = new Map();
+  const document = { getElementById(id) {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  } };
+  const actions = [];
+  const events = new Map();
+  const microphone = { stop: () => actions.push('mic stop'), close: () => actions.push('mic close') };
+  const client = {
+    on: (event, handler) => events.set(event, handler),
+    join: async (_appId, channel, _token, uid) => { actions.push(['join', channel, uid]); },
+    publish: async () => { actions.push('publish'); },
+    subscribe: async peer => { actions.push(['subscribe', peer.uid]); },
+    renewToken: async token => { actions.push(['renew', token]); },
+    leave: async () => { actions.push('leave'); },
+  };
+  const window = new EventTarget();
+  const requests = [];
+  window.CityHealthAuth = { request: async (endpoint, body, options) => {
+    requests.push({ endpoint, body, options });
+    if (endpoint.endsWith('/join')) return {
+      appId: 'fake-app-id', channel: 'consulting-fixture', uid: 100, peerUid: 200, grant: 'fixture-grant', token: 'fixture-token',
+    };
+    if (endpoint.endsWith('/renew')) return { token: 'renewed-fixture' };
+    return {};
+  } };
+  const context = vm.createContext({
+    document, window, Event,
+    CityHealthAgora: { _loadSDK: async () => {} },
+    AgoraRTC: { createClient: () => client, createMicrophoneAudioTrack: async () => microphone },
+  });
+  vm.runInContext(fs.readFileSync(require.resolve('../js/consultation.js'), 'utf8'), context);
+  await window.CityHealthConsultation.open('CH-fixture', { role: 'patient' });
+  assert.deepEqual(actions, [['join', 'consulting-fixture', 100], 'publish']);
+  assert.equal(requests[1].body.event, 'joined');
+  await events.get('user-published')({ uid: 999 }, 'audio');
+  await events.get('user-published')({ uid: 200, audioTrack: { play: () => actions.push('play') } }, 'audio');
+  assert.deepEqual(actions.slice(2), [['subscribe', 200], 'play']);
+  await events.get('token-privilege-will-expire')();
+  assert.equal(requests[2].body.grant, 'fixture-grant');
+  assert.deepEqual(actions.at(-1), ['renew', 'renewed-fixture']);
+  window.CityHealthConsultation.close();
+  await flush();
+  assert.equal(requests[3].body.event, 'left');
+  assert.equal(requests[3].options.keepalive, true);
+  assert.deepEqual(actions.slice(-3), ['mic stop', 'mic close', 'leave']);
+});
+
+test('the scripted booking calendar can highlight a slot beyond tomorrow', () => {
+  const slot = { dataset: { time: '3:30 PM' }, classList: { toggle() {} } };
+  const selected = new Element();
+  const document = { addEventListener() {}, querySelectorAll: () => [slot], getElementById: () => selected };
+  const context = vm.createContext({ document, window: {} });
+  vm.runInContext(fs.readFileSync(require.resolve('../js/booking.js'), 'utf8'), context);
+  vm.runInContext("selectedCalDay = 2; highlightSlot('3:30 PM');", context);
+  assert.match(selected.textContent, /3:30 PM selected/);
+});

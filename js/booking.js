@@ -5,12 +5,9 @@
  * LIVE MODE  (CITYHEALTH_CONFIG.LIVE_AGENT = true)
  *   • Opens a dedicated Agora RTC + Conversational AI session when the
  *     booking overlay opens (separate from the widget session).
- *   • Agent uses BOOKING_SYSTEM_PROMPT — a 5-step structured script.
- *   • Agent + user transcripts update the active screen in real time.
- *   • Screens advance automatically after each completed user turn
- *     (turn 1 → step 2, turn 2 → step 3, … turn 4 → step 5).
- *   • Context cards (symptom tags, doctor card, patient profile, slots,
- *     confirmation) appear at the right moment based on turn count.
+ *   • Transcripts and structured messages update symptoms and doctor selection.
+ *   • Scheduling uses persisted UTC availability. Reservations are confirmed
+ *     through the signed-in patient's reservation form.
  *   • Mic button toggles mute / unmute.
  *
  * DEMO MODE  (LIVE_AGENT = false, or Agora not configured)
@@ -307,6 +304,7 @@ function showProfileCard() {
 }
 
 function highlightSlot(time) {
+  if (bookingAgent) return;
   const normalizedTime = String(time || '').toUpperCase().trim();
   if (selectedCalDay === 0) {
     const slotMinutes = slotTimeToMinutes(normalizedTime);
@@ -582,6 +580,12 @@ function handleUISignal(signal) {
 
   switch (action) {
 
+    case 'booking_proposal':
+      if (bookingAgent?.isConnected && typeof signal.doctor_id === 'string' && typeof signal.slot_id === 'string') {
+        window.CityHealthAppointments.openProposal(signal);
+      }
+      break;
+
     case 'symptoms_collected':
       showSymptomTags(signal.symptoms, symptomMentionText || lastUserText);
       break;
@@ -624,17 +628,18 @@ function handleUISignal(signal) {
           if (!confirmedDoctor.name && spokenDoctor) confirmedDoctor.name = spokenDoctor;
           if (!confirmedDoctor.spec) confirmedDoctor.spec = specialtyFromDoctorName(confirmedDoctor.name || spokenDoctor) || currentDoctorListSpecialty || 'General Physician';
 
-          if (signal.morning_slots || signal.evening_slots) {
+          if (!bookingAgent && (signal.morning_slots || signal.evening_slots)) {
             currentDoctorSlots = {
               morning: signal.morning_slots || [],
               evening: signal.evening_slots || [],
             };
           } else {
-            await fetchDoctorSlots(confirmedDoctor.name, confirmedDoctor.spec);
+            await fetchDoctorSlots(confirmedDoctor.name, confirmedDoctor.spec, signal.doctor_id);
           }
           renderCalendar(currentDoctorSlots);
         }
         if (target === 5) {
+          if (bookingAgent?.isConnected) return;
           populateConfirmCard();
           goToStep(5);
           runDbAnimation();
@@ -685,13 +690,13 @@ function handleUISignal(signal) {
       // Capture slots from signal directly. If slots are not supplied, fetch the
       // selected doctor's real slots immediately so the schedule screen cannot
       // fall back to stale/default slots.
-      if (signal.morning_slots || signal.evening_slots) {
+      if (!bookingAgent && (signal.morning_slots || signal.evening_slots)) {
         currentDoctorSlots = {
           morning: signal.morning_slots || [],
           evening: signal.evening_slots || [],
         };
       } else {
-        fetchDoctorSlots(confirmedDoctor.name, confirmedDoctor.spec);
+        fetchDoctorSlots(confirmedDoctor.name, confirmedDoctor.spec, signal.doctor_id);
       }
       break;
     }
@@ -806,6 +811,7 @@ function populateDoctorList(specialty, recommendedIdx = 0) {
   // Prevent a slower, older request (for example ENT) from overwriting the
   // currently selected doctor department (for example Dr. Rajiv Menon → Orthopaedic).
   const requestId = ++doctorListRequestSeq;
+  const live = Boolean(bookingAgent);
 
   const fallback = {
     'General Physician': [
@@ -846,17 +852,17 @@ function populateDoctorList(specialty, recommendedIdx = 0) {
     .then(r => r.ok ? r.json() : Promise.reject(new Error('doctor fetch failed')))
     .then(data => {
       if (requestId !== doctorListRequestSeq) return;
-      const doctors = Array.isArray(data.doctors) ? data.doctors : fallback[specialty] || [];
+      const doctors = Array.isArray(data.doctors) ? data.doctors.filter(doc => !live || doc.id) : [];
       renderDoctorList(doctors, recommendedIdx);
     })
     .catch(() => {
       if (requestId !== doctorListRequestSeq) return;
-      renderDoctorList(fallback[specialty] || [], recommendedIdx);
+      renderDoctorList(live ? [] : fallback[specialty] || [], recommendedIdx);
     });
 }
 
 /* ── Fetch actual slots for confirmed doctor from server ──── */
-async function fetchDoctorSlots(doctorName, specialty) {
+async function fetchDoctorSlots(doctorName, specialty, doctorId) {
   if (!doctorName && !specialty) return false;
   try {
     const base = (typeof CITYHEALTH_CONFIG !== 'undefined' ? CITYHEALTH_CONFIG.SERVER_URL : '') || '';
@@ -868,12 +874,16 @@ async function fetchDoctorSlots(doctorName, specialty) {
     const name = (doctorName || confirmedDoctor.name || '').toLowerCase();
     const nameWithoutTitle = name.replace(/^dr\.?\s*/i, '').trim();
     const lastToken = nameWithoutTitle.split(/\s+/).filter(Boolean).pop() || '';
-    const doc = doctors.find(d => d.name.toLowerCase() === name)
-             || doctors.find(d => d.name.toLowerCase().includes(nameWithoutTitle))
-             || doctors.find(d => lastToken && d.name.toLowerCase().includes(lastToken))
-             || doctors[0];
+    const doc = bookingAgent
+      ? doctors.find(entry => entry.id && (doctorId ? entry.id === doctorId : entry.name.toLowerCase() === name))
+      : doctors.find(d => d.name.toLowerCase() === name)
+          || doctors.find(d => d.name.toLowerCase().includes(nameWithoutTitle))
+          || doctors.find(d => lastToken && d.name.toLowerCase().includes(lastToken))
+          || doctors[0];
+    if (bookingAgent && !doc) confirmedDoctor.id = null;
     if (doc && doc.slots) {
       confirmedDoctor.name = doc.name;
+      confirmedDoctor.id = doc.id;
       confirmedDoctor.spec = sp;
       currentDoctorSlots = doc.slots;
       if (currentStep === 4) renderCalendar(currentDoctorSlots);
@@ -892,18 +902,30 @@ function renderDoctorList(doctors, recommendedIdx) {
     const isRec = i === recommendedIdx;
     const item = document.createElement('div');
     item.className = `doc-list-item${isRec ? ' is-recommended' : ''}`;
-    item.innerHTML = `
-      <div class="doc-list-av">${doc.av}</div>
-      <div class="doc-list-info">
-        <div class="doc-list-name">${doc.name}</div>
-        <div class="doc-list-meta">
-          <span>⭐ ${doc.rating}</span>
-          <span>${doc.fee}</span>
-          <span>${doc.exp}</span>
-        </div>
-      </div>
-      ${isRec ? '<span class="doc-rec-badge">✦ Recommended</span>' : ''}
-    `;
+    const avatar = document.createElement('div');
+    avatar.className = 'doc-list-av';
+    avatar.textContent = doc.av || 'DR';
+    const info = document.createElement('div');
+    info.className = 'doc-list-info';
+    const name = document.createElement('div');
+    name.className = 'doc-list-name';
+    name.textContent = doc.name;
+    const meta = document.createElement('div');
+    meta.className = 'doc-list-meta';
+    for (const value of [doc.rating && '⭐ ' + doc.rating, doc.fee, doc.exp]) {
+      if (!value) continue;
+      const detail = document.createElement('span');
+      detail.textContent = value;
+      meta.append(detail);
+    }
+    info.append(name, meta);
+    item.append(avatar, info);
+    if (isRec) {
+      const badge = document.createElement('span');
+      badge.className = 'doc-rec-badge';
+      badge.textContent = '✦ Recommended';
+      item.append(badge);
+    }
     list.appendChild(item);
   });
 }
@@ -925,21 +947,25 @@ function renderCalendar(doctorSlots) {
 
   wrap.innerHTML = '';
   const today = new Date();
+  const live = Boolean(bookingAgent);
   const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
-  if (monthEl) monthEl.textContent = `${months[today.getMonth()]} ${today.getFullYear()}`;
+  if (monthEl) monthEl.textContent = live
+    ? new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(today) + ' (UTC)'
+    : months[today.getMonth()] + ' ' + today.getFullYear();
 
   for (let i = 0; i <= 13; i++) {
     const d = new Date(today);
-    d.setDate(today.getDate() + i);
+    if (live) d.setUTCDate(today.getUTCDate() + i);
+    else d.setDate(today.getDate() + i);
     const chip = document.createElement('div');
     chip.className = 'cal-day';
     chip.dataset.offset = i;
     chip.innerHTML = `
-      <span class="cal-day-name">${i === 0 ? 'Today' : days[d.getDay()]}</span>
-      <span class="cal-day-num">${d.getDate()}</span>
-      <span class="cal-day-mon">${months[d.getMonth()]}</span>
+      <span class="cal-day-name">${i === 0 ? 'Today' : days[live ? d.getUTCDay() : d.getDay()]}</span>
+      <span class="cal-day-num">${live ? d.getUTCDate() : d.getDate()}</span>
+      <span class="cal-day-mon">${months[live ? d.getUTCMonth() : d.getMonth()]}</span>
     `;
     chip.addEventListener('click', () => selectCalendarDay(i));
     wrap.appendChild(chip);
@@ -959,7 +985,11 @@ function selectCalendarDay(offset) {
       c.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
     }
   });
-  // Render slots for this day
+  // Live dates use the same UTC time zone and persisted slot IDs as the reservation dialog.
+  if (bookingAgent) {
+    renderLiveSlots(offset);
+    return;
+  }
   renderSlots(currentDoctorSlots);
   // Store full date for confirmation card
   const dateLabel = offsetToDateLabel(offset);
@@ -968,6 +998,43 @@ function selectCalendarDay(offset) {
   confirmedDateTime.date = `${dateLabel} ${d.getFullYear()}`;
   const selEl = document.getElementById('s4SelectedText');
   if (selEl) selEl.textContent = `${dateLabel} — choose a time`;
+}
+
+let liveSlotRequest = 0;
+async function renderLiveSlots(offset) {
+  const id = confirmedDoctor.id;
+  const version = ++liveSlotRequest;
+  const at = new Date();
+  at.setUTCDate(at.getUTCDate() + offset);
+  const day = at.toISOString().slice(0, 10);
+  const tomorrow = new Date(at.getTime() + 86400000).toISOString().slice(0, 10);
+  const output = document.getElementById('s4SelectedText');
+  const morning = document.getElementById('s4MorningSlots');
+  const evening = document.getElementById('s4EveningSlots');
+  morning.replaceChildren();
+  evening.replaceChildren();
+  output.textContent = id ? 'Loading times for ' + day + ' (UTC)…' : 'Choose a doctor to see available times.';
+  if (!id) return;
+  try {
+    const { slots } = await window.CityHealthAuth.request('/doctors/' + encodeURIComponent(id) +
+      '/availability?from=' + day + '&to=' + tomorrow);
+    if (version !== liveSlotRequest || !bookingAgent || id !== confirmedDoctor.id) return;
+    const formatter = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
+    for (const slot of slots) {
+      const startsAt = new Date(slot.startsAt);
+      const control = document.createElement('button');
+      control.type = 'button';
+      control.className = 'vf-slot';
+      control.textContent = formatter.format(startsAt);
+      control.addEventListener('click', () => window.CityHealthAppointments.openProposal({
+        doctor_id: id, slot_id: slot.id, starts_at: startsAt.toISOString(),
+      }));
+      (startsAt.getUTCHours() < 12 ? morning : evening).append(control);
+    }
+    output.textContent = slots.length ? 'Choose an available time (UTC).' : 'No slots available on this date.';
+  } catch {
+    if (version === liveSlotRequest && bookingAgent) output.textContent = 'Availability could not load.';
+  }
 }
 
 function slotTimeToMinutes(timeText) {
@@ -1184,7 +1251,7 @@ function handleAgentTranscript(agentText) {
     ))
   );
 
-  if ((currentStep === 3 || currentStep === 4) && bookingAcknowledged) {
+  if (!bookingAgent?.isConnected && (currentStep === 3 || currentStep === 4) && bookingAcknowledged) {
     stepLocked = true;
     const detectedTime = normalizeAppointmentTime(agentText);
     if (detectedTime) confirmedDateTime.time = detectedTime;
@@ -1261,7 +1328,7 @@ function offsetToDateLabel(offset) {
 }
 
 /* ── Track confirmed booking details for step 5 card ─────── */
-let confirmedDoctor   = { name:'', spec:'', fee:'' };
+let confirmedDoctor   = { id:null, name:'', spec:'', fee:'' };
 let confirmedDateTime = { date:'', time:'' };
 
 function normalizeAppointmentTime(text) {
@@ -1495,7 +1562,8 @@ async function closeBookingFlow() {
 function resetBookingScreens() {
   symptomMentionText = '';
   lastUserText = '';
-  confirmedDoctor = { name:'', spec:'', fee:'' };
+  liveSlotRequest++;
+  confirmedDoctor = { id:null, name:'', spec:'', fee:'' };
   currentDoctorListSpecialty = '';
   currentRecommendedDoctor = null;
 
@@ -1550,7 +1618,6 @@ function resetBookingScreens() {
    DOM ready
    ============================================================ */
 document.addEventListener('DOMContentLoaded', () => {
-  initManualBooking();
   window.addEventListener('pagehide', () => {
     stopBookingAgent();
     window.cityHealthAgent?.stop();
@@ -1567,7 +1634,7 @@ document.addEventListener('DOMContentLoaded', () => {
   /* Close */
   document.getElementById('bfClose')?.addEventListener('click', closeBookingFlow);
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
       const ov = document.getElementById('bookingOverlay');
       if (ov && ov.classList.contains('is-open')) closeBookingFlow();
     }
@@ -1581,63 +1648,3 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById(`s${s}MicBtn`)?.addEventListener('click', () => onStepMicClick(s));
   });
 });
-/* Manual selection uses the same published roster and does not start a voice session. */
-function initManualBooking() {
-  const dialog = document.getElementById('manualBooking');
-  const form = document.getElementById('manualBookingForm');
-  const { doctor, date, slot } = form.elements;
-  const feedback = document.getElementById('manualBookingFeedback');
-  let roster = [];
-  const dateValue = value =>
-    [value.getFullYear(), value.getMonth() + 1, value.getDate()].map(part => String(part).padStart(2, '0')).join('-');
-
-  function updateSlots() {
-    const now = new Date();
-    const selected = doctor.value ? roster[Number(doctor.value)] : null;
-    const times = [...(selected?.slots?.morning || []), ...(selected?.slots?.evening || [])];
-    feedback.textContent = '';
-    const available = !date.value || !date.validity.valid ? [] : times.filter(time =>
-      date.value !== dateValue(now) || slotTimeToMinutes(time) > now.getHours() * 60 + now.getMinutes());
-    slot.replaceChildren(...available.map(time => new Option(time, time)));
-    slot.disabled = available.length === 0;
-    form.querySelector('[type="submit"]').disabled = slot.disabled;
-    if (selected && date.value && !available.length) feedback.textContent = 'No times available for that date.';
-  }
-
-  document.getElementById('manualBookingButton').addEventListener('click', async event => {
-    event.stopPropagation();
-    if (dialog.open) return;
-    form.reset();
-    doctor.replaceChildren(new Option('Loading doctors…', ''));
-    date.min = dateValue(new Date());
-    date.value = date.min;
-    updateSlots();
-    dialog.showModal();
-    try {
-      const response = await fetch('/api/doctors');
-      if (!response.ok) throw new Error('Doctor roster unavailable');
-      const data = await response.json();
-      roster = Object.values(data.doctors).flat();
-      doctor.replaceChildren(new Option('Choose a doctor', ''),
-        ...roster.map((entry, index) => new Option(entry.name, String(index))));
-      updateSlots();
-    } catch {
-      doctor.replaceChildren(new Option('Doctors unavailable', ''));
-      feedback.textContent = 'The doctor roster could not load. Close and try again.';
-    }
-  });
-  doctor.addEventListener('change', updateSlots);
-  date.addEventListener('change', updateSlots);
-  slot.addEventListener('change', () => { feedback.textContent = ''; });
-  document.getElementById('manualBookingClose').addEventListener('click', () => dialog.close());
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    const requested = slot.value;
-    updateSlots();
-    const selected = roster[Number(doctor.value)];
-    if (!doctor.value || !selected || !date.validity.valid || !requested ||
-        ![...slot.options].some(option => option.value === requested)) return;
-    slot.value = requested;
-    feedback.textContent = selected.name + ' · ' + date.value + ' · ' + requested + '. No appointment was reserved.';
-  });
-}

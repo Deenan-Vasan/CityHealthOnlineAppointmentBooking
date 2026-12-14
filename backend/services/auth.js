@@ -14,16 +14,17 @@ async function hashPassword(password, salt = randomBytes(16).toString('hex')) {
   return salt + ':' + key.toString('hex');
 }
 
-function createAuth({ accounts, secureCookie, clock = Date.now }) {
+function createAuth({ accounts, secureCookie, clock = Date.now, onRevoke = () => {} }) {
   const sessions = new Map();
   const cookieName = secureCookie ? '__Host-cityhealth' : 'cityhealth';
   const cookieOptions = { httpOnly: true, secure: secureCookie, sameSite: 'strict', path: '/' };
   let pendingLogins = 0;
 
   function remove(session) {
-    if (!session) return;
+    if (!session || session.revoked) return;
     session.revoked = true;
     sessions.delete(session.id);
+    onRevoke(session);
   }
 
   function expired(session, now) {
@@ -36,8 +37,10 @@ function createAuth({ accounts, secureCookie, clock = Date.now }) {
     if (id && /^[a-f0-9]{64}$/.test(id)) {
       const session = sessions.get(id);
       const now = clock();
-      if (session && expired(session, now)) remove(session);
+      const account = session && accounts.byId(session.user.id);
+      if (session && (expired(session, now) || !account?.active || account.version !== session.user.version)) remove(session);
       else if (session) {
+        session.user.displayName = account.displayName;
         session.idleUntil = now + idleMs;
         req.session = session;
       }
@@ -45,28 +48,36 @@ function createAuth({ accounts, secureCookie, clock = Date.now }) {
     next();
   }
 
-  async function login(req, res, username, password) {
+  async function withHashLimit(operation) {
     if (pendingLogins >= 4) throw new HttpError(429, 'Too many requests. Try again later.');
-    const account = accounts.get(username.toLowerCase());
-    const expected = account?.password || '0'.repeat(32) + ':' + '0'.repeat(64);
     pendingLogins++;
-    try {
-      const actual = await hashPassword(password, expected.slice(0, 32));
-      if (!timingSafeEqual(Buffer.from(actual), Buffer.from(expected)) || !account) {
-        throw new HttpError(401, 'Invalid username or password.');
-      }
-    } finally {
-      pendingLogins--;
+    try { return await operation(); } finally { pendingLogins--; }
+  }
+
+  async function matches(account, password) {
+    const expected = account?.password || '0'.repeat(32) + ':' + '0'.repeat(64);
+    const actual = await hashPassword(password, expected.slice(0, 32));
+    return timingSafeEqual(Buffer.from(actual), Buffer.from(expected)) && account?.active;
+  }
+
+  const publicUser = user => ({ id: user.id, role: user.role, displayName: user.displayName });
+
+  async function login(req, res, username, password) {
+    const account = accounts.byUsername(username);
+    const verified = await withHashLimit(() => matches(account, password));
+    const current = account && accounts.byId(account.id);
+    if (!verified || !current?.active || account.version !== current.version) {
+      throw new HttpError(401, 'Invalid username or password.');
     }
     const now = clock();
     for (const session of sessions.values()) if (expired(session, now)) remove(session);
     if (sessions.size >= 5000 && !req.session) throw new HttpError(503, 'Sign-in temporarily unavailable.');
-    const user = { id: account.id, role: account.role, displayName: account.displayName };
+    const user = { ...publicUser(current), version: current.version };
     const id = randomBytes(32).toString('hex');
     remove(req.session);
     sessions.set(id, { id, user, expiresAt: now + sessionMs, idleUntil: now + idleMs, rooms: new Map() });
     res.cookie(cookieName, id, { ...cookieOptions, maxAge: sessionMs });
-    return user;
+    return publicUser(user);
   }
 
   function logout(req, res) {
@@ -74,7 +85,23 @@ function createAuth({ accounts, secureCookie, clock = Date.now }) {
     res.clearCookie(cookieName, cookieOptions);
   }
 
-  return { read, login, logout };
+  function revokeUser(id) {
+    for (const session of sessions.values()) if (session.user.id === id) remove(session);
+  }
+
+  function changePassword(session, currentPassword, newPassword) {
+    return withHashLimit(async () => {
+      const account = accounts.byId(session.user.id);
+      if (!await matches(account, currentPassword)) throw new HttpError(401, 'Invalid current password.');
+      const password = await hashPassword(newPassword);
+      if (session.revoked) throw new HttpError(401, 'Sign in to continue.');
+      accounts.changePassword(session.user, password);
+      revokeUser(session.user.id);
+    });
+  }
+
+  return { read, login, logout, publicUser, revokeUser, changePassword,
+    provisionPassword: password => withHashLimit(() => hashPassword(password)) };
 }
 
 module.exports = { createAuth, hashPassword };
