@@ -1,0 +1,144 @@
+/* Appointment consultation, using shared CityHealth design tokens. */
+.consult-room.site-dialog {
+  width: min(100% - 36px, 1060px);
+  max-height: min(94dvh, 980px);
+  padding: clamp(16px, 3vw, 28px);
+}
+.consult-room .consult-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.consult-header .site-kicker { margin-bottom: 4px; }
+.consult-header h2 { font-size: clamp(24px, 4vw, 36px); line-height: 1.1; }
+.consult-header p:not(.site-kicker) { margin-top: 7px; overflow-wrap: anywhere; }
+.consult-room .consult-status {
+  margin: 14px 0 0;
+  padding: 9px 13px;
+  background: var(--site-mint);
+  color: var(--site-teal-deep);
+  font-weight: 700;
+  border-radius: 10px;
+}
+.consult-room :is(.consult-network, .consult-notice) { margin: 8px 0 0; color: #6c4316; }
+.consult-network:empty, .consult-notice:empty { display: none; }
+.consult-duration {
+  padding: 5px 11px;
+  border: 1px solid var(--site-line);
+  border-radius: 50px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.consult-stage {
+  position: relative;
+  margin-top: 12px;
+  min-width: 0;
+}
+.consult-remote, .consult-local {
+  position: relative;
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  color: #fff;
+  background: #132e3e;
+}
+.consult-remote {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: min(44vh, 520px);
+  min-height: 230px;
+}
+.consult-local {
+  position: absolute;
+  z-index: 1;
+  right: 12px;
+  bottom: 12px;
+  width: clamp(126px, 23%, 220px);
+  aspect-ratio: 4 / 3;
+  border: 1px solid #86a2ad;
+  background: #1f4850;
+  box-shadow: 0 3px 12px #07171c66;
+}
+.consult-room[data-phase="preview"] .consult-local {
+  position: relative;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  max-height: 270px;
+  min-height: 185px;
+  aspect-ratio: 16 / 7;
+}
+.consult-video { position: absolute; inset: 0; }
+.consult-room .consult-placeholder {
+  z-index: 1;
+  margin: 0;
+  padding: 0 max(10px, 6%) 12px;
+  color: #edf6f7;
+  text-align: center;
+  font-size: clamp(12px, 2vw, 16px);
+  overflow-wrap: anywhere;
+}
+.consult-remote .consult-placeholder { margin-bottom: 28px; }
+.consult-room:not([data-phase="preview"]) .consult-local .consult-placeholder {
+  align-self: start;
+  padding-top: 6px;
+  font-size: 11px;
+}
+.consult-participant {
+  position: absolute;
+  z-index: 2;
+  left: 8px;
+  bottom: 8px;
+  padding: 4px 8px;
+  max-width: calc(100% - 16px);
+  overflow-wrap: anywhere;
+  display: grid;
+  background: #10252c;
+  color: white;
+  border-radius: 7px;
+  line-height: 1.25;
+  font-size: clamp(11px, 2vw, 14px);
+}
+.consult-participant span { color: #e2ecef; font-size: 11px; }
+.consult-devices {
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--site-line);
+  background: var(--site-paper);
+}
+.consult-devices > p { margin-bottom: 10px; }
+.consult-device-grid { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.consult-device-grid select { width: 100%; }
+.consult-device-grid .consult-device-status { margin-top: 5px; font-size: 13px; }
+.consult-meter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 7px; }
+.consult-meter label { font-size: 12px; }
+.consult-meter meter { width: min(140px, 100%); }
+.consult-confirm { margin-top: 12px; padding: 12px; border: 1px solid #a9c1c3; border-radius: 12px; }
+.consult-confirm p { margin-bottom: 8px; }
+.consult-controls {
+  position: sticky;
+  z-index: 4;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  background: #fff;
+}
+.consult-controls .consult-leave { margin-inline-start: auto; }
+.consult-room[data-phase="ended"] .consult-controls :is(#consultationMicrophone, #consultationCamera) { display: none; }
+@media (max-width: 600px) {
+  .consult-room.site-dialog { width: calc(100% - 16px); max-height: 96dvh; padding: 14px; }
+  .consult-room .consult-remote { min-height: 225px; }
+  .consult-remote .consult-placeholder { padding-bottom: 52px; }
+  .consult-local { right: 8px; bottom: 8px; width: 110px; }
+  .consult-remote .consult-participant { max-width: calc(100% - 132px); }
+  .consult-device-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .consult-controls .btn { flex: 1 1 130px; }
+  .consult-controls .consult-leave { margin-inline-start: 0; }
+}

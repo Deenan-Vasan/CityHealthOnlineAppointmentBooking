@@ -87,10 +87,18 @@ test('an AI slot proposal only preselects availability and confirmation waits on
 
 test('consultation UI publishes microphone, limits remote media to the assigned peer, renews, and leaves', async () => {
   const elements = new Map();
-  const document = { getElementById(id) {
-    if (!elements.has(id)) elements.set(id, new Element());
-    return elements.get(id);
-  } };
+  const document = {
+    createElement: () => new Element(),
+    getElementById(id) {
+      if (!elements.has(id)) {
+        const element = new Element();
+        element.dataset = {};
+        element.setAttribute = () => {};
+        elements.set(id, element);
+      }
+      return elements.get(id);
+    },
+  };
   const actions = [];
   const events = new Map();
   const microphone = { stop: () => actions.push('mic stop'), close: () => actions.push('mic close') };
@@ -104,26 +112,43 @@ test('consultation UI publishes microphone, limits remote media to the assigned 
   };
   const window = new EventTarget();
   const requests = [];
+  let now = 10000;
+  const grant = {
+    appId: 'fake-app-id', channel: 'consulting-fixture', uid: 100, peerUid: 200, grant: 'fixture-grant',
+  };
+  window.CityHealthTime = { format: () => 'Synthetic appointment time' };
   window.CityHealthAuth = { request: async (endpoint, body, options) => {
     requests.push({ endpoint, body, options });
-    if (endpoint.endsWith('/join')) return {
-      appId: 'fake-app-id', channel: 'consulting-fixture', uid: 100, peerUid: 200, grant: 'fixture-grant', token: 'fixture-token',
+    if (endpoint.endsWith('/join') || endpoint.endsWith('/renew')) return {
+      ...grant, token: endpoint.endsWith('/join') ? 'fixture-token' : 'renewed-fixture',
+      serverTime: now, rtcExpiresAt: now + 120000, grantExpiresAt: now + 120000, endsAt: 900000,
     };
-    if (endpoint.endsWith('/renew')) return { token: 'renewed-fixture' };
     return {};
   } };
   const context = vm.createContext({
-    document, window, Event,
+    document, window, Event, navigator: { mediaDevices: { getUserMedia() {} } },
+    performance: { now: () => now }, setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
     CityHealthAgora: { _loadSDK: async () => {} },
     AgoraRTC: { createClient: () => client, createMicrophoneAudioTrack: async () => microphone },
   });
-  vm.runInContext(fs.readFileSync(require.resolve('../js/consultation.js'), 'utf8'), context);
-  await window.CityHealthConsultation.open('CH-fixture', { role: 'patient' });
+  for (const file of ['consultation-rtc', 'consultation']) {
+    vm.runInContext(fs.readFileSync(require.resolve('../js/' + file + '.js'), 'utf8'), context);
+  }
+  window.CityHealthConsultation.open({
+    id: 'CH-fixture', patientName: 'Synthetic Patient', doctorName: 'Synthetic Doctor', consultation: { canJoin: true },
+  }, { role: 'patient' });
+  assert.equal(requests.length, 0);
+  document.getElementById('consultationMicrophone').dispatchEvent(new Event('click'));
+  await flush();
+  assert.equal(requests.length, 0);
+  document.getElementById('consultationJoin').dispatchEvent(new Event('click'));
+  await flush();
   assert.deepEqual(actions, [['join', 'consulting-fixture', 100], 'publish']);
   assert.equal(requests[1].body.event, 'joined');
   await events.get('user-published')({ uid: 999 }, 'audio');
   await events.get('user-published')({ uid: 200, audioTrack: { play: () => actions.push('play') } }, 'audio');
   assert.deepEqual(actions.slice(2), [['subscribe', 200], 'play']);
+  now += 90000;
   await events.get('token-privilege-will-expire')();
   assert.equal(requests[2].body.grant, 'fixture-grant');
   assert.deepEqual(actions.at(-1), ['renew', 'renewed-fixture']);

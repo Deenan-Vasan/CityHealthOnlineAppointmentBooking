@@ -197,10 +197,16 @@ class CityHealthAgora {
     CityHealthAgora._sdkReady = new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = AGORA_SDK_URL;
-      script.onload = () => {
-        resolve();
+      const failed = () => {
+        script.remove();
+        CityHealthAgora._sdkReady = null;
+        reject(new Error('Failed to load Agora RTC SDK'));
       };
-      script.onerror = () => reject(new Error('Failed to load Agora RTC SDK from ' + AGORA_SDK_URL));
+      script.onload = () => {
+        if (typeof AgoraRTC === 'undefined') failed();
+        else resolve();
+      };
+      script.onerror = failed;
       document.head.appendChild(script);
     });
 

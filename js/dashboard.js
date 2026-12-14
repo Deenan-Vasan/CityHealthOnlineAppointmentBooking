@@ -135,9 +135,9 @@
     if (!user) return;
     status.textContent = 'Checking your consultation access…';
     try {
-      const { consultation } = await auth.request(endpoint(id) + '/consultation');
+      const { appointment } = await auth.request(endpoint(id));
       if (!user) return;
-      if (!consultation.canJoin) {
+      if (!appointment.consultation?.canJoin) {
         await refresh();
         status.textContent = 'This consultation is no longer available to join.';
         if (details.open && viewedId === id) openDetails(id);
@@ -145,7 +145,7 @@
       }
       if (details.open) details.close();
       status.textContent = '';
-      await window.CityHealthConsultation.open(id, user);
+      await window.CityHealthConsultation.open(appointment, user);
     } catch (error) {
       if (error.status === 401 || error.status === 403) wipe();
       else status.textContent = 'The consultation could not be opened. Refresh the appointment and try again.';

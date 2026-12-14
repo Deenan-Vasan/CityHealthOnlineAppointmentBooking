@@ -99,23 +99,25 @@ function createConsultations({ db, accounts, appointments, rtc, appId, avatarUid
       if (existingGrant && !checkGrant(participant, sessionHash, existingGrant, now)) {
         return { invalid: true };
       }
-      if (!existingGrant && participant.grantUntil > now && participant.sessionHash !== sessionHash) {
+      if (!existingGrant && participant.grantUntil > now) {
         return { busy: true };
       }
       const grant = existingGrant || randomBytes(32).toString('hex');
       const expiresAt = Math.min(now + grantMs, room.endsAt, session.expiresAt);
-      const token = rtc.sign({ ...room, expiresAt }, session.user.role);
+      const rtcExpiresAt = now + Math.floor((expiresAt - now) / 1000) * 1000;
+      const token = rtc.sign({ ...room, expiresAt }, session.user.role, now);
       const preserveAttendance = existingGrant && participant.joinedAt !== null;
       db.run(`UPDATE consultation_participants SET grant_hash=?,session_hash=?,grant_until=?,joined_at=?
         WHERE consultation_id=? AND user_id=?`,
       fingerprint(grant), sessionHash, expiresAt, preserveAttendance ? participant.joinedAt : null, room.id, session.user.id);
       if (!existingGrant) accounts.audit(session.user.id, 'consultation_grant_issued', room.id);
       return { token, appId, channel: room.channel, uid: participant.uid, grant, expiresAt,
+        grantExpiresAt: expiresAt, rtcExpiresAt, serverTime: now, endsAt: room.endsAt,
         peerUid: session.user.role === 'patient' ? room.doctorUid : room.participantUid };
     });
     if (result.unavailable) throw new HttpError(409, 'This consultation is not open.');
     if (result.invalid) throw new HttpError(403, 'Consultation grant is invalid or expired.');
-    if (result.busy) throw new HttpError(409, 'A consultation grant is still active in another sign-in session.');
+    if (result.busy) throw new HttpError(409, 'A consultation grant is already active for this participant.');
     return result;
   }
 

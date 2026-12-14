@@ -36,14 +36,14 @@ function createRtcService(config, clock = Date.now) {
     };
   }
 
-  function sign(room, participant) {
+  function sign(room, participant, issuedAt = clock()) {
     requireEnabled();
     const uid = {
       patient: room.participantUid, doctor: room.doctorUid,
       agent: room.agentUid, avatar: room.avatarUid,
     }[participant];
     const service = participant === 'agent' || participant === 'avatar';
-    const seconds = Math.min(service ? 3600 : 600, Math.floor((room.expiresAt - clock()) / 1000));
+    const seconds = Math.min(service ? 3600 : 600, Math.floor((room.expiresAt - issuedAt) / 1000));
     if (!Number.isInteger(uid) || uid < 1 || uid > 0xffffffff || seconds < 1 ||
         !/^[a-zA-Z0-9_-]{1,64}$/.test(room.channel)) {
       throw new HttpError(403, 'RTC access is unavailable.');

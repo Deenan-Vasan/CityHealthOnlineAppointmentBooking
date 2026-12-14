@@ -212,8 +212,14 @@ test('assigned patient and doctor get separate RTC identities and renewals requi
   assert.equal((await request(url + '/join', admin, {})).status, 403);
   assert.equal((await request(url + '/join', null, {})).status, 401);
   assert.equal((await request(url + '/join', patient, { uid: 1 })).status, 400);
-  const p = (await request(url + '/join', patient, {})).data;
-  const d = (await request(url + '/join', secondDoctor, {})).data;
+  const [patientJoin, doctorJoin] = await Promise.all([
+    request(url + '/join', patient, {}), request(url + '/join', secondDoctor, {}),
+  ]);
+  const p = patientJoin.data;
+  const d = doctorJoin.data;
+  assert.equal((await request(url + '/join', patient, {})).status, 409);
+  assert.equal(p.grantExpiresAt, p.expiresAt);
+  assert.equal(p.rtcExpiresAt - p.serverTime, 120000);
   assert.equal(p.appId, appId);
   assert.equal(p.peerUid, d.uid);
   assert.equal(d.peerUid, p.uid);
@@ -238,6 +244,7 @@ test('assigned patient and doctor get separate RTC identities and renewals requi
   assert.equal(renewed.data.uid, p.uid);
   assert.equal(renewed.data.channel, p.channel);
   assert.equal((await request(url + '/events', patient, { grant: p.grant, event: 'completed' })).status, 403);
+  assert.equal((await request(url + '/events', patient, { grant: p.grant, event: 'left' })).data.status, 'in_progress');
   assert.equal((await request(url + '/events', secondDoctor, { grant: d.grant, event: 'completed' })).data.status, 'completed');
   assert.equal((await request(url + '/renew', patient, { grant: p.grant })).status, 409);
   assert.equal((await request('/appointments/' + rescheduled.id, patient)).data.appointment.status, 'completed');

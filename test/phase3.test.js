@@ -128,6 +128,33 @@ test('consultation availability is tied to the assigned booking and join window'
   assert.equal(cancelled.consultation.status, 'cancelled');
 });
 
+test('logout revokes an active consultation grant and cancellation rejects renewed access', async () => {
+  const start = starts + 1800000;
+  const slot = store.appointments.available('fixture-doctor', start, start + 1)[0];
+  const booked = await request('/api/appointments', patient, { slotId: slot.id });
+  assert.equal(booked.status, 201);
+  const { appointment: newBooking } = await booked.json();
+  now = start - 9 * 60000;
+  // A fresh login is used to exercise an active grant being released by logout.
+  const fresh = await login('fixture-patient');
+  const url = '/api/appointments/' + newBooking.id + '/consultation';
+  const joined = await request(url + '/join', fresh, {});
+  assert.equal(joined.status, 200);
+  const first = await joined.json();
+  assert.equal((await request('/api/auth/logout', fresh, {})).status, 204);
+  assert.equal((await request(url + '/renew', fresh, { grant: first.grant })).status, 401);
+  assert.equal(store.db.get(`SELECT count(*) AS total FROM consultation_participants p
+    JOIN consultations c ON c.id=p.consultation_id WHERE c.appointment_id=? AND p.grant_hash IS NOT NULL`,
+  newBooking.id).total, 0);
+  const next = await login('fixture-patient');
+  const second = await (await request(url + '/join', next, {})).json();
+  assert.equal(second.uid, first.uid);
+  assert.notEqual(second.grant, first.grant);
+  assert.equal((await request('/api/appointments/' + newBooking.id + '/cancel', next, {})).status, 200);
+  assert.equal((await request(url + '/renew', next, { grant: second.grant })).status, 409);
+  patient = next;
+});
+
 test('an expired session loses dashboard and API access', async () => {
   now += 31 * 60000;
   assert.equal((await request('/dashboard', patient)).headers.get('location'), '/?signin=1');

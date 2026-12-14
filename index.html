@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="css/styles.css" />
   <link rel="stylesheet" href="css/booking.css" />
   <link rel="stylesheet" href="css/portal.css" />
+  <link rel="stylesheet" href="css/consultation.css" />
 
   <!-- Agora RTC Web SDK v4 -->
   <script src="https://download.agora.io/sdk/release/AgoraRTC_N-4.24.3.js"></script>
@@ -71,15 +72,60 @@
     </form>
   </dialog>
 
-  <dialog id="consultationDialog" class="ch-auth-dialog site-dialog ch-appointments" aria-labelledby="consultationTitle">
-    <h2 id="consultationTitle">Online consultation</h2>
-    <p id="consultationStatus" role="status"></p>
-    <div id="consultationRemoteVideo" aria-label="Other participant video"></div>
-    <div class="ch-auth-actions">
-      <button type="button" class="btn btn-outline" id="consultationCamera">Turn camera on</button>
-      <button type="button" class="btn btn-outline" id="consultationComplete" hidden>Complete consultation</button>
-      <button type="button" class="btn btn-primary" id="consultationClose">Leave consultation</button>
+  <dialog id="consultationDialog" class="ch-auth-dialog site-dialog consult-room" aria-labelledby="consultationTitle">
+    <header class="consult-header">
+      <div>
+        <p class="site-kicker">CityHealth consultation</p>
+        <h2 id="consultationTitle" tabindex="-1">Check your devices</h2>
+        <p id="consultationAppointment"></p>
+      </div>
+      <output class="consult-duration" id="consultationDuration" aria-label="Time in consultation" hidden>00:00</output>
+    </header>
+    <p id="consultationStatus" class="consult-status" role="status"></p>
+    <p id="consultationNotice" class="consult-notice" role="status"></p>
+    <p id="consultationNetwork" class="consult-network" role="status"></p>
+    <div class="consult-stage">
+      <section class="consult-remote" id="consultationRemotePanel" aria-label="Other participant" hidden>
+        <div class="consult-video" id="consultationRemoteVideo" aria-hidden="true" hidden></div>
+        <p class="consult-placeholder" id="consultationRemotePlaceholder"></p>
+        <div class="consult-participant"><strong id="consultationPeerName"></strong><span id="consultationPeerStatus"></span></div>
+      </section>
+      <section class="consult-local" aria-label="Your camera preview">
+        <div class="consult-video" id="consultationLocalVideo" aria-hidden="true" hidden></div>
+        <p class="consult-placeholder" id="consultationLocalPlaceholder"></p>
+        <div class="consult-participant"><strong id="consultationLocalName"></strong><span>You</span></div>
+      </section>
     </div>
+    <div class="consult-devices" id="consultationDeviceSettings">
+      <p id="consultationIntro">Choose whether to check your microphone and camera before joining. You can join with video off.</p>
+      <div class="consult-device-grid">
+        <div>
+          <label for="consultationMicrophoneDevice">Microphone</label>
+          <select id="consultationMicrophoneDevice" aria-describedby="consultation-audio-status"></select>
+          <p id="consultation-audio-status" class="consult-device-status" role="status"></p>
+          <div class="consult-meter" id="consultationMeterRow"><label for="consultationMeter">Microphone level</label><meter id="consultationMeter" min="0" max="1" value="0"></meter></div>
+        </div>
+        <div>
+          <label for="consultationCameraDevice">Camera</label>
+          <select id="consultationCameraDevice" aria-describedby="consultation-video-status"></select>
+          <p id="consultation-video-status" class="consult-device-status" role="status"></p>
+        </div>
+      </div>
+    </div>
+    <div class="consult-confirm" id="consultationConfirm" hidden>
+      <p>Complete this consultation? This ends access to the room for both participants.</p>
+      <button type="button" class="btn btn-outline" id="consultationKeepOpen">Keep call open</button>
+      <button type="button" class="btn btn-primary" id="consultationFinish">Confirm completion</button>
+    </div>
+    <footer class="consult-controls">
+      <button type="button" class="btn btn-outline" id="consultationMicrophone" aria-pressed="false">Test microphone</button>
+      <button type="button" class="btn btn-outline" id="consultationCamera" aria-pressed="false">Preview camera</button>
+      <button type="button" class="btn btn-outline" id="consultationAudioResume" hidden>Play remote audio</button>
+      <button type="button" class="btn btn-outline" id="consultationComplete" hidden>Complete consultation</button>
+      <button type="button" class="btn btn-outline consult-leave" id="consultationClose">Back to appointments</button>
+      <button type="button" class="btn btn-primary" id="consultationRetry" hidden>Reopen device check</button>
+      <button type="button" class="btn btn-primary" id="consultationJoin">Join consultation</button>
+    </footer>
   </dialog>
 
   <dialog id="directoryDialog" class="ch-auth-dialog site-dialog" aria-labelledby="directoryDoctor">
@@ -553,6 +599,7 @@
   <script src="js/agora.js"></script>
   <script src="js/app.js"></script>
   <script src="js/booking.js"></script>
+  <script src="js/consultation-rtc.js"></script>
   <script src="js/consultation.js"></script>
   <script src="js/appointments.js"></script>
   <script src="js/portal.js"></script>

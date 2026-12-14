@@ -17,8 +17,8 @@ const { voiceRoutes } = require('./routes/voice');
 
 const root = path.resolve(__dirname, '..');
 const assets = [
-  'index.html', 'css/styles.css', 'css/booking.css', 'css/portal.css', 'assets/cityhealth-consultation.jpg',
-  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js',
+  'index.html', 'css/styles.css', 'css/booking.css', 'css/portal.css', 'css/consultation.css', 'assets/cityhealth-consultation.jpg',
+  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation-rtc.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js',
 ];
 
 function createApp({ config, transport, logger = console, clock = Date.now,
