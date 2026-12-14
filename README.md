@@ -1,6 +1,20 @@
 # CityHealth AI v2
 
-Phase 2 adds persistent accounts, doctor schedules, reservations, and appointment-based Agora consultations. The website, scripted demo, and Phase 1 live voice widget remain available. Actual reservations require a provisioned patient account and a published slot.
+Phase 3 adds a responsive homepage and searchable doctor directory, a review-and-confirm reservation flow, and role-based patient and doctor dashboards. The app continues to use vanilla JavaScript, Express, and SQLite. Use synthetic patients, doctors, and appointment information only.
+
+## Interface and access
+
+- The public homepage at `/` uses `index.html` and `css/portal.css`. The hero is original generated editorial imagery. The public directory only returns active doctor display names, specialties, and available start times. It does not return appointment IDs or reservation slot IDs.
+- `/dashboard` checks the HttpOnly session on the server and returns a private, non-cacheable page for patients and doctors. Signed-out visitors are redirected to sign-in. The client rechecks the session before displaying records and clears them on expiration or sign-out. Administrators use the existing provisioning APIs and have no clinical dashboard.
+- Patients see upcoming appointments, history, Booking IDs and assigned doctors. In the private profile area they can view their MRN and update their display name. Doctors see their own specialty, today's assigned appointments, future consultations, and history. The doctor dashboard does not request the patient record API.
+- `js/portal.js` handles discovery and navigation. `js/appointments.js` handles both manual reservations and HealthBook AI proposals. `js/dashboard.js` renders role-scoped records and lifecycle actions. User-controlled strings are inserted as text.
+- The reservation form has a separate review step. Only the explicit confirmation sends the selected persisted slot ID. A conflict reloads the current available times. Successful responses show the Booking ID returned by the server.
+- `js/time.js` defaults to the browser's IANA timezone and stores only the selected display timezone in local storage. The dashboard, booking review, and live voice calendar display localized dates with offsets. UTC storage and the UTC API contract are unchanged. Date searches fetch the surrounding UTC days, then filter by the selected local date to handle midnight and daylight-saving transitions.
+- Appointment details show the consultation window and current status. The join action rechecks the appointment on the server, then opens the existing Phase 2 RTC client. The assigned doctor can complete an eligible consultation in that client. Phase 4 owns end-to-end media experience work. No medical AI agent or scribe is started by the dashboard.
+
+Hero asset `assets/cityhealth-consultation.jpg` was generated with built-in ImageGen. Generation prompt:
+
+> Use case: photorealistic-natural. Original editorial healthcare website hero photo, landscape 4:3, no text. An Indian woman doctor in her late thirties wearing a white coat over dark teal scrubs, listening warmly to an adult patient in a cream knit top seen in soft profile from behind, during an ordinary conversation in a bright contemporary clinic. Medium shot, people are centered with the doctor on the right half and patient on the left, faces in upper middle, natural handheld documentary feel. Daylight through frosted windows, soft warm neutral walls, understated teal and sage accents. Authentic expressions, natural hands, clean photographic detail, professional yet welcoming. No visible patient records, no identifiers, no logos, no lettering or watermark.
 
 ## Local setup
 
@@ -44,7 +58,7 @@ To migrate existing **synthetic development** accounts, set `CITYHEALTH_ACCOUNTS
 
 ## Reservations and consultations
 
-1. Sign in as a patient. Choose a specialty, doctor, UTC date, and currently available slot. A live HealthBook AI call can propose a slot, which the website validates against fresh availability before the patient confirms.
+1. Sign in as a patient. Choose a specialty, doctor, local date, and currently available slot. A live HealthBook AI call can propose a slot, which the website validates against fresh availability before the patient confirms.
 2. The server reserves the slot, records status history, and creates the consultation in one write transaction. A unique constraint blocks double booking by slot and another blocks simultaneous appointments for one patient. The server returns the `CH-…` Booking ID only after committing. This identifier is distinct from the MRN and gives no access by itself.
 3. Patients and assigned doctors can see their bookings. Patients can reschedule before the appointment begins. Both participants can cancel before the scheduled start if the consultation has not started. Rescheduling keeps the Booking ID and creates a new channel, participant roster, and grant scope. The old room is cancelled and cannot renew tokens.
 4. The patient and assigned doctor can join from ten minutes before the scheduled time until the slot ends, subject to the appointment status. Both may publish audio and opt in to camera video. Each receives an RTC-only AccessToken2 bound to a server-generated channel and numeric UID. The database also reserves distinct agent and avatar identities. Consultation join does not start an AI agent, capture transcripts, or enable scribing.
@@ -62,6 +76,8 @@ Authenticated requests use the opaque session cookie. JSON mutations use `Conten
 | `POST /api/auth/login`, `GET /api/auth/session`, `POST /api/auth/logout`, `POST /api/auth/password` | Sign in, inspect own session, sign out, and change own password with `currentPassword` and `newPassword`. |
 | `GET /api/patients/me`, `GET /api/patients/me/record`, `POST /api/patients/me` | Own patient profile. The record endpoint includes the internal MRN. POST accepts `name`. |
 | `POST /api/admin/accounts`, `POST /api/admin/accounts/:id/active` | Administrator only. Create with `username`, `displayName`, `role`, `password`, and `specialty` for doctors. Change activation with `active`. |
+| `GET /api/public/directory?specialty=general`, `GET /api/public/doctors/:id/availability?from=…&to=…` | Public, read-only discovery. Availability returns unbooked start times without reservation identifiers. |
+| `GET /api/doctors/me` | Assigned account's own doctor profile and specialty. |
 | `GET /api/specialties`, `GET /api/directory?specialty=general`, `GET /api/doctors/:id/availability?from=…&to=…` | Authenticated catalog. The original `GET /api/doctors` remains the public Phase 1 adapter. |
 | `POST /api/admin/doctors/:id/availability` | Administrator adds a `times` array of UTC epoch-millisecond starts on half-hour boundaries. Each slot lasts 30 minutes. |
 | `POST /api/appointments`, `GET /api/appointments`, `GET /api/appointments/:bookingId` | Patient books with `slotId`. Only the assigned patient and doctor can view the corresponding appointment and its history. |
@@ -92,4 +108,4 @@ npm test
 npm audit
 ```
 
-Tests use synthetic users, temporary databases, locally signed token fixtures, browser RTC mocks, and mocked Agora REST. For a live verification, use a token-enabled Agora project and two synthetic identities in separate browser sessions. Verify microphone and camera behavior, join and renewal through the actual Agora network, and Phase 1 voice booking with valid provider credentials.
+Tests use synthetic users, temporary databases, locally signed token fixtures, browser RTC mocks, and mocked Agora REST. The Phase 3 suite covers dashboard authorization, discovery filters, local-day conversion including DST, cancellation and rescheduling interactions, consultation visibility, and session expiry. Phase 3 browser smoke checks used isolated Chromium at 1440×900, 820×1024, and 390×844 with a synthetic database. They covered keyboard focus, discovery, explicit confirmation, timezone changes, both dashboards, rescheduling, cancellation, sign-out, the voice demo, consultation availability, and session expiry. For a live verification, use a token-enabled Agora project and two synthetic identities in separate browser sessions. Verify microphone and camera behavior, join and renewal through the actual Agora network, and Phase 1 voice booking with valid provider credentials.
