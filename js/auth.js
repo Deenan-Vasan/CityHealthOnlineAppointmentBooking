@@ -122,7 +122,7 @@ window.CityHealthAuth = (() => {
         document.getElementById('s1PatientName').textContent = 'Patient';
         document.getElementById('s1PatientId').textContent = '';
         showAccount(null);
-        if (window.location.pathname === '/dashboard') window.location.replace('/');
+        if (['/dashboard','/admin/voice-reminders'].includes(window.location.pathname)) window.location.replace('/');
       } else {
         await signIn(false);
       }

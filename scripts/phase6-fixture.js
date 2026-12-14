@@ -31,13 +31,14 @@ async function fixture(t, options = {}) {
   let rows = registry(options.approval);
   const sends = [];
   const calls = [];
-  const test = await makeFixture({ env: {
+  const test = await makeFixture({ admin: options.admin, starts: options.starts, leadMs: options.leadMs,
+    outboundTransport: options.outboundTransport, env: {
     CITYHEALTH_WHATSAPP_ENABLED: options.disabled ? 'false' : 'true',
     CITYHEALTH_WHATSAPP_DRY_RUN: options.liveMock ? 'false' : 'true',
     CITYHEALTH_WHATSAPP_DATA_KEY: 'd'.repeat(64), CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN: origin,
     VOBIZ_AUTH_ID: auth, VOBIZ_AUTH_TOKEN: 'synthetic account API token', VOBIZ_WHATSAPP_CHANNEL_ID: channel,
     VOBIZ_WHATSAPP_WABA_ID: waba, VOBIZ_WHATSAPP_PHONE_NUMBER_ID: phoneId, VOBIZ_WHATSAPP_BUSINESS_PHONE: business,
-    VOBIZ_WHATSAPP_WEBHOOK_SECRET: secret, CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS: JSON.stringify(templates),
+    VOBIZ_WHATSAPP_WEBHOOK_SECRET: secret, CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS: JSON.stringify(templates), ...options.env,
   }, whatsappTransport: async (url, init) => {
     calls.push([url, init]);
     assert.ok(url.startsWith('https://api.vobiz.ai/api/v1/messaging/'));

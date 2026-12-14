@@ -60,6 +60,7 @@
     if (!user && !message) return;
     user = null;
     window.CityHealthWhatsApp?.show(false);
+    window.CityHealthReminder?.show(false);
     viewedId = null;
     upcoming.replaceChildren();
     today.replaceChildren();
@@ -259,6 +260,7 @@
       user = signedIn;
       const doctorView = user.role === 'doctor';
       window.CityHealthWhatsApp?.show(!doctorView);
+      window.CityHealthReminder?.show(!doctorView);
       byId('dashboardRole').textContent = doctorView ? 'Doctor dashboard' : 'Patient dashboard';
       byId('dashboardTitle').textContent = 'Welcome, ' + user.displayName;
       byId('dashboardSubtitle').textContent = doctorView ? 'Review your assigned schedule and consultations.' :

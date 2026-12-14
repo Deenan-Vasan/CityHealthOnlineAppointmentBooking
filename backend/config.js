@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { scribeConfig } = require('./config/scribe');
 const { whatsappConfig } = require('./config/whatsapp');
+const { outboundVoiceConfig } = require('./config/outbound-voice');
 
 const roles = ['patient', 'doctor', 'administrator'];
 const accountId = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -74,9 +75,10 @@ function loadConfig(env) {
   if (!secureCookie && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
     throw new Error('Use secure cookies on non-loopback hosts');
   }
+  const whatsapp = whatsappConfig(env);
   return { port, host, secureCookie, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON),
     databasePath: path.resolve(env.CITYHEALTH_DATABASE_PATH || path.join(__dirname, '..', 'data', 'cityhealth.sqlite')), agora,
-    scribe: scribeConfig(env, agora), whatsapp: whatsappConfig(env) };
+    scribe: scribeConfig(env, agora), whatsapp, outboundVoice: outboundVoiceConfig(env, agora, whatsapp) };
 }
 
 module.exports = { loadConfig, loadAccounts, accountId };

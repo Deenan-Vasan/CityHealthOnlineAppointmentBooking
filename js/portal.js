@@ -11,6 +11,7 @@
   const date = document.getElementById('directoryDate');
   const slotStatus = document.getElementById('directorySlotStatus');
   const isDashboard = window.location.pathname === '/dashboard';
+  const isVoiceAdmin = window.location.pathname === '/admin/voice-reminders';
   let directoryRevision = 0;
   let slotRevision = 0;
   let chosenDoctor;
@@ -18,7 +19,7 @@
   function setNavigation() {
     document.getElementById('mainContent').hidden = isDashboard;
     document.getElementById('dashboardContent').hidden = !isDashboard;
-    document.getElementById('voiceWidget').hidden = isDashboard;
+    document.getElementById('voiceWidget').hidden = isDashboard || isVoiceAdmin;
     document.querySelector('.site-skip').href = isDashboard ? '#dashboardContent' : '#mainContent';
     document.querySelector(isDashboard ? '#appointmentsButton' : '[data-home-link]').setAttribute('aria-current', 'page');
     document.querySelectorAll('[data-dashboard-link]').forEach(link => link.addEventListener('click', async event => {
@@ -28,7 +29,7 @@
       try {
         const user = await auth.ensureUser();
         if (user?.role === 'patient' || user?.role === 'doctor') window.location.assign('/dashboard');
-        else if (user) document.getElementById('cityhealthAccountStatus').textContent = 'This account has no patient or doctor dashboard.';
+        else if (user?.role === 'administrator' && !isVoiceAdmin) window.location.assign('/admin/voice-reminders');
       } catch {
         document.getElementById('cityhealthAccountStatus').textContent = 'Account service unavailable. Try again.';
       }
@@ -36,7 +37,7 @@
     function accountLabel(user) {
       const role = user?.role;
       document.getElementById('appointmentsButton').textContent = role === 'patient' ? 'Patient dashboard' :
-        role === 'doctor' ? 'Doctor dashboard' : 'Appointments';
+        role === 'doctor' ? 'Doctor dashboard' : role === 'administrator' ? 'Reminder tests' : 'Appointments';
     }
     window.addEventListener('cityhealth-session', event => accountLabel(event.detail));
     accountLabel(auth.displayedUser());
@@ -143,10 +144,10 @@
     window.history.replaceState(null, '', '/');
     auth.ensureUser().then(user => {
       if (user?.role === 'patient' || user?.role === 'doctor') window.location.assign('/dashboard');
-      else if (user) document.getElementById('cityhealthAccountStatus').textContent = 'This account has no patient or doctor dashboard.';
+      else if (user?.role === 'administrator') window.location.assign('/admin/voice-reminders');
     }).catch(() => { document.getElementById('cityhealthAccountStatus').textContent = 'Sign-in is temporarily unavailable.'; });
   }
-  if (!isDashboard) {
+  if (!isDashboard && !isVoiceAdmin) {
     filter.addEventListener('change', loadDirectory);
     date.addEventListener('change', loadSlots);
     document.getElementById('directoryClose').addEventListener('click', () => panel.close());

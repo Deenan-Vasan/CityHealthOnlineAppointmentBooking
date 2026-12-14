@@ -18,18 +18,24 @@ if (require.main === module) {
     function notify() {
       app.locals.whatsapp.tick().catch(() => console.warn('CityHealth notification maintenance will be retried.'));
     }
+    function reminderCalls(options) {
+      app.locals.outboundVoice.tick(options).catch(() => console.warn('CityHealth outbound call maintenance will be retried.'));
+    }
     const server = app.listen(config.port, config.host)
       .on('listening', () => {
         console.info('CityHealth server listening.');
         reconcile({ restart: true });
         notify();
+        reminderCalls({ restart: true });
       })
       .on('error', () => { console.error('CityHealth could not listen.'); process.exitCode = 1; });
     const maintenance = setInterval(reconcile, 3000).unref();
     const notifications = setInterval(notify, 3000).unref();
+    const calls = setInterval(reminderCalls, 2000).unref();
     server.on('close', () => {
       clearInterval(maintenance);
       clearInterval(notifications);
+      clearInterval(calls);
     });
   } catch {
     console.error('CityHealth configuration is invalid. Check the setup in README.md.');

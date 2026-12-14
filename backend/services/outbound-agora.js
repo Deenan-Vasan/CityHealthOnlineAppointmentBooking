@@ -1,0 +1,119 @@
+'use strict';
+
+const fetch = require('node-fetch');
+
+const identifier = /^[A-Za-z0-9_-]{1,128}$/;
+const instructions = [
+  'You are the automated CityHealth appointment reminder assistant. Introduce yourself and say this is an administrative reminder.',
+  'If this is voicemail, a phone menu, or the wrong recipient, call RecordReminder with the corresponding outcome and end.',
+  'Do not leave any appointment information in voicemail. If the caller declines to continue, record rejected and end politely. Honor stop-calling requests immediately with opted_out.',
+  'Before giving appointment details, ask the person to sign in privately on the CityHealth website, open AI reminder calls, refresh if needed, and select Confirm I’m on this call.',
+  'Never ask them to read out a password, one-time code, MRN, or any other secret. Calling a verified number does not establish who answered.',
+  'Use CheckReminder to get appointment details only after the website confirmation. If the tool declines or the person cannot authenticate, end politely.',
+  'State the verified date, time, timezone and assigned doctor using the tool response only. Ask whether they plan to attend.',
+  'Ask for a clear confirmation before calling RecordReminder with confirmed, requested_reschedule or requested_cancellation.',
+  'A reschedule or cancellation is a request only. Tell them to finish it in the authenticated CityHealth dashboard.',
+  'Never give medical advice, discuss clinical data, or say the booking itself changed. Keep the call brief and speak the configured language.',
+].join(' ');
+
+class OutboundProviderError extends Error {
+  constructor(status) {
+    super('An outbound provider operation failed.');
+    this.status = status;
+  }
+}
+
+function createOutboundAgora({ agora, config, rtc, transport = fetch }) {
+  const engine = agora.base + '/api/conversational-ai-agent/v2/projects/' + agora.appId;
+  function request(url, authorization, method, body, timeout = 8000) {
+    return Promise.resolve().then(async () => {
+      const result = await transport(url, { method, redirect: 'error', signal: AbortSignal.timeout(timeout), size: 262144,
+        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body) });
+      if (!result.ok) throw new OutboundProviderError(result.status);
+      if (url.endsWith('/leave') || result.status === 204) return {};
+      return result.json();
+    }).catch(error => {
+      if (error instanceof OutboundProviderError) throw error;
+      throw new OutboundProviderError(0);
+    });
+  }
+  const basic = 'Basic ' + Buffer.from(config.authId + ':' + config.authSecret).toString('base64');
+  const agent = (path, method = 'GET', body) => request(engine + path, basic, method, body);
+  const pstn = (body, timeout) => request(config.endpoint, config.authorization, 'POST', { appid: agora.appId, ...body }, timeout);
+  const room = (attempt, expiresAt) => ({ channel: attempt.channel, expiresAt,
+    participantUid: attempt.pstn_uid, agentUid: attempt.agent_uid });
+
+  const greetings = {
+    'en-IN': 'Hello. This is CityHealth’s automated assistant, calling about an appointment reminder.',
+    'en-US': 'Hello. This is CityHealth’s automated assistant, calling about an appointment reminder.',
+    'hi-IN': 'नमस्ते। मैं सिटीहेल्थ का स्वचालित सहायक हूँ। यह अपॉइंटमेंट की याद दिलाने के लिए कॉल है।',
+    'ta-IN': 'வணக்கம். நான் சிட்டிஹெல்த் தானியங்கி உதவியாளர். இது சந்திப்பு நினைவூட்டல் அழைப்பு.',
+  };
+
+  function tool(name, description, attempt, token, outcome) {
+    const outcomes = ['confirmed','requested_reschedule','requested_cancellation','wrong_recipient','voicemail','opted_out','rejected'];
+    return { type: 'function', function: { name, description,
+      parameters: { type: 'object', additionalProperties: false, required: outcome ? ['outcome'] : [],
+        properties: outcome ? { outcome: { type: 'string', enum: outcomes } } : {} } },
+    server: { url: config.publicOrigin + '/webhooks/outbound-voice/' + (outcome ? 'outcome' : 'details'), method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, timeout_ms: 4000,
+      body: { channel: attempt.channel, requestId: '{{tool_call_id}}', ...(outcome ? { outcome: '{{args.outcome}}' } : {}) } } };
+  }
+
+  async function startAgent(attempt, language, token, expiresAt) {
+    const result = await agent('/join', 'POST', { name: attempt.channel, properties: {
+      channel: attempt.channel, token: rtc.sign(room(attempt, expiresAt), 'agent'),
+      agent_rtc_uid: String(attempt.agent_uid), remote_rtc_uids: [String(attempt.pstn_uid)], idle_timeout: 60,
+      asr: { language },
+      advanced_features: { enable_tools: true, enable_rtm: false },
+      parameters: { opt_out: true },
+      llm: { vendor: 'openai', url: 'https://api.openai.com/v1/chat/completions', api_key: agora.openAiKey,
+        params: { model: 'gpt-4o', store: false, max_tokens: 240 },
+        system_messages: [{ role: 'system', content: instructions + ' Use spoken language ' + language + '.' }],
+        greeting_message: greetings[language] || greetings['en-IN'],
+        tools: [tool('CheckReminder', 'Only retrieve appointment details after the patient confirms the active call in the signed-in dashboard.', attempt, token, false),
+          tool('RecordReminder', 'Record a clearly stated and confirmed reminder response. Opt out or report a wrong recipient or voicemail without seeking identity details.', attempt, token, true)],
+      },
+      tts: { vendor: 'murf', params: { api_key: agora.murfKey, base_url: 'wss://global.api.murf.ai/v1/speech/stream-input',
+        locale: language, voiceId: config.languages[language], model: 'FALCON', rate: 0, pitch: 0, sample_rate: 24000 } },
+    } });
+    if (typeof result?.agent_id !== 'string' || !identifier.test(result.agent_id)) throw new OutboundProviderError(0);
+    return result.agent_id;
+  }
+
+  async function queryAgent(id) {
+    try { return (await agent('/agents/' + id)).status; }
+    catch (error) { if (error.status === 404) return 'STOPPED'; throw error; }
+  }
+
+  async function findAgents(channel) {
+    const body = await agent('/agents?' + new URLSearchParams({ channel, state: '0,1,2,3' }));
+    if (!Array.isArray(body.data?.list) || body.data.list.some(item => !identifier.test(item.agent_id || '')) ||
+        (body.meta?.total > body.data.list.length)) throw new OutboundProviderError(0);
+    return body.data.list.map(item => item.agent_id);
+  }
+
+  async function stopAgent(id) {
+    try { await agent('/agents/' + id + '/leave', 'POST'); }
+    catch (error) { if (error.status !== 404) throw error; }
+  }
+
+  function dial(attempt, to, expiresAt) {
+    const sip = config.sip;
+    const route = sip.host + ':' + sip.port + ';transport=' + sip.transport + ';username=' + sip.username +
+      ';password=' + sip.password + (sip.transport === 'tls' ? ';srtp=true' : '');
+    return pstn({ action: 'outbound', token: rtc.sign(room(attempt, expiresAt), 'patient'),
+      channel: attempt.channel, uid: String(attempt.pstn_uid), from: sip.callerId, to, sip: route,
+      region: sip.region, prompt: 'false', audio_scenario: '10', timeout: '120', webhook_url: config.relay }, 45000);
+  }
+
+  async function end(id) {
+    try { return (await pstn({ action: 'endcall', callid: id })).success === true; }
+    catch (error) { if (error.status === 404) return true; throw error; }
+  }
+
+  return { startAgent, queryAgent, findAgents, stopAgent, dial, end };
+}
+
+module.exports = { createOutboundAgora, OutboundProviderError, identifier };

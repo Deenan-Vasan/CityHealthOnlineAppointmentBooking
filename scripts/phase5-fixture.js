@@ -10,7 +10,7 @@ const { hashPassword } = require('../backend/services/auth');
 const { fields } = require('../backend/services/clinical-note');
 
 const password = 'Synthetic local consultation test password';
-const actors = { patient: 'p-demo', doctor: 'd-demo', otherDoctor: 'd-other', otherPatient: 'p-other' };
+const fixtureActors = { patient: 'p-demo', doctor: 'd-demo', otherDoctor: 'd-other', otherPatient: 'p-other' };
 const quoted = 'I have had a mild cough since yesterday.';
 const directions = 'If it worsens, arrange a follow-up.';
 const content = Object.fromEntries(fields.map(field => [field, 'Not documented']));
@@ -24,8 +24,10 @@ function packet(uid, text = quoted, { final = true, offset = 100, time = 10, res
 }
 
 async function makeFixture(options = {}) {
-  const starts = Math.ceil(Date.now() / 1800000) * 1800000;
-  let now = starts - 60000;
+  const { otherDoctor, ...shared } = fixtureActors;
+  const actors = options.admin ? { ...shared, administrator: 'synthetic-admin' } : { ...shared, otherDoctor };
+  const starts = options.starts || Math.ceil(Date.now() / 1800000) * 1800000;
+  let now = starts - (options.leadMs || 60000);
   const clock = () => now;
   const config = loadConfig({
     AGORA_APP_ID: 'a'.repeat(32), AGORA_APP_CERTIFICATE: 'b'.repeat(32), AGORA_CUSTOMER_ID: 'synthetic-user',
@@ -80,7 +82,8 @@ async function makeFixture(options = {}) {
     return Response.json({ model: 'synthetic-model', choices: [{ finish_reason: 'stop',
       message: { content: JSON.stringify(generated) } }] });
   };
-  const args = { config, store, clock, sttAdapter, clinicalTransport, logger, whatsappTransport: options.whatsappTransport };
+  const args = { config, store, clock, sttAdapter, clinicalTransport, logger, whatsappTransport: options.whatsappTransport,
+    outboundTransport: options.outboundTransport };
   const app = createApp(args);
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -88,7 +91,7 @@ async function makeFixture(options = {}) {
   config.allowedOrigins.add(origin);
   const hashed = await hashPassword(password);
   for (const [key, id] of Object.entries(actors)) {
-    const role = key.toLowerCase().includes('doctor') ? 'doctor' : 'patient';
+    const role = key === 'administrator' ? key : key.toLowerCase().includes('doctor') ? 'doctor' : 'patient';
     store.accounts.create({ id, username: id, role, displayName: 'Synthetic ' + key, password: hashed,
       ...(role === 'doctor' ? { specialty: 'general' } : {}) });
   }
@@ -106,7 +109,12 @@ async function makeFixture(options = {}) {
   async function signIn(...roles) {
     await Promise.all(roles.map(async role => { cookies[role] = await request('/auth/login', null, { username: actors[role], password }); }));
   }
-  await signIn(...Object.keys(actors));
+  try { await signIn(...Object.keys(actors)); } catch (error) {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    store.close();
+    throw error;
+  }
   store.appointments.addSlots(null, actors.doctor, [starts]);
   const slot = store.appointments.available(actors.doctor, starts, starts + 1)[0];
   const { appointment } = await request('/appointments', cookies.patient, { slotId: slot.id }, 201);

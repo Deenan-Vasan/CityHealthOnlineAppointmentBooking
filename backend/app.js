@@ -20,14 +20,16 @@ const { createNoteProvider } = require('./services/clinical-note');
 const { clinicalRoutes } = require('./routes/clinical');
 const { createWhatsApp } = require('./services/whatsapp');
 const { whatsappRoutes } = require('./routes/whatsapp');
+const { createOutboundVoice } = require('./services/outbound-voice');
+const { outboundVoiceRoutes } = require('./routes/outbound-voice');
 
 const root = path.resolve(__dirname, '..');
 const assets = [
   'index.html', 'css/styles.css', 'css/booking.css', 'css/portal.css', 'css/consultation.css', 'css/clinical.css', 'assets/cityhealth-consultation.jpg',
-  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation-rtc.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js', 'js/scribe-live.js', 'js/clinical.js', 'js/whatsapp.js',
+  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation-rtc.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js', 'js/scribe-live.js', 'js/clinical.js', 'js/whatsapp.js', 'js/outbound-voice.js',
 ];
 
-function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappTransport, logger = console, clock = Date.now,
+function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappTransport, outboundTransport, logger = console, clock = Date.now,
   store = createStore({ clock, developmentAccounts: config.accounts }),
 }) {
   const app = express();
@@ -44,6 +46,9 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
   app.locals.scribe = scribe;
   const whatsapp = createWhatsApp({ db, appointments, config: config.whatsapp, transport: whatsappTransport, clock, logger });
   app.locals.whatsapp = whatsapp;
+  const outbound = createOutboundVoice({ db, appointments, contacts: whatsapp.repo, rtc, agora: config.agora,
+    config: config.outboundVoice, transport: outboundTransport, clock, logger });
+  app.locals.outboundVoice = outbound;
   const auth = createAuth({ ...config, accounts, clock, onRevoke: session => {
     consultations.revokeSession(session);
     if (stt) Promise.resolve().then(() => scribe.tick()).catch(() => logger.warn('CityHealth scribe reconciliation will be retried.'));
@@ -69,6 +74,18 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
       whatsapp.webhook(req.body, req.get('X-Webhook-Signature'), req.get('X-Webhook-Event'));
       res.status(200).end();
     });
+
+  const outboundHooks = express.Router();
+  outboundHooks.use(rateLimit(180, 60000), express.json({ limit: '12kb', inflate: false }));
+  outboundHooks.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+  outboundHooks.post('/gateway', (req, res) => {
+    outbound.gatewayEvent(req.get('authorization'), req.body);
+    res.status(200).end();
+  });
+  for (const action of ['details', 'outcome']) {
+    outboundHooks.post('/' + action, (req, res) => res.json(outbound.callTool(req.get('authorization'), req.body, action === 'outcome')));
+  }
+  app.use('/webhooks/outbound-voice', outboundHooks);
 
   api.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   api.use((req, _res, next) => {
@@ -96,7 +113,7 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
     parser(req, res, next);
   });
   api.use(auth.read);
-  api.use(whatsappRoutes(whatsapp, config.whatsapp));
+  api.use(whatsappRoutes(whatsapp, config.whatsapp), outboundVoiceRoutes(outbound));
   api.use('/auth', authRoutes(auth, agent.stopRoom));
   api.use(accountRoutes({ accounts, auth }), appointmentRoutes({ appointments, consultations, scribe, clock }), clinicalRoutes(scribe));
   api.use(clinicRoutes({ accounts, appointments, clock }), voiceRoutes({
@@ -111,6 +128,12 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
     res.set('Cache-Control', 'private, no-store');
     if (!req.session) return res.redirect('/?signin=1');
     if (!['patient', 'doctor'].includes(req.session.user.role)) return res.redirect('/?dashboard=restricted');
+    res.sendFile('index.html', { root, dotfiles: 'deny' });
+  });
+  app.get('/admin/voice-reminders', auth.read, (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    if (!req.session) return res.redirect('/?signin=1');
+    if (req.session.user.role !== 'administrator') return res.redirect('/?dashboard=restricted');
     res.sendFile('index.html', { root, dotfiles: 'deny' });
   });
   for (const file of assets) {

@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CityHealth AI | Healthcare appointments</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/tabler-icons.min.css" />
-  <link rel="stylesheet" href="css/styles.css" />
-  <link rel="stylesheet" href="css/booking.css" />
-  <link rel="stylesheet" href="css/portal.css" />
-  <link rel="stylesheet" href="css/consultation.css" />
-  <link rel="stylesheet" href="css/clinical.css" />
+  <link rel="stylesheet" href="/css/styles.css" />
+  <link rel="stylesheet" href="/css/booking.css" />
+  <link rel="stylesheet" href="/css/portal.css" />
+  <link rel="stylesheet" href="/css/consultation.css" />
+  <link rel="stylesheet" href="/css/clinical.css" />
 
   <!-- Agora RTC Web SDK v4 -->
   <script src="https://download.agora.io/sdk/release/AgoraRTC_N-4.24.3.js"></script>
@@ -263,6 +263,24 @@
           <ul id="whatsAppReplies" hidden></ul>
           <details id="whatsAppActivity"><summary>Notification history</summary><ul id="whatsAppHistory"></ul></details>
         </section>
+        <section class="site-card" id="voiceReminderPanel" aria-labelledby="voiceReminderTitle" hidden>
+          <h2 id="voiceReminderTitle">AI reminder calls</h2>
+          <p id="voiceReminderStatus" role="status"></p>
+          <p id="voiceReminderIdentity"></p>
+          <form id="voiceReminderConsent" hidden>
+            <label for="voiceReminderLanguage">Call language</label><select id="voiceReminderLanguage"></select>
+            <label class="site-whatsapp-check"><input name="consent" type="checkbox" required>
+              I agree to receive automated CityHealth appointment reminder calls at my verified number.
+            </label>
+            <button class="btn btn-outline" type="submit">Enable AI reminder calls</button>
+          </form>
+          <div class="site-actions">
+            <button class="btn btn-outline" type="button" id="voiceReminderRevoke" hidden>Withdraw voice consent</button>
+            <button class="btn btn-outline" type="button" id="voiceReminderRefresh">Refresh reminder calls</button>
+          </div>
+          <p id="voiceReminderFeedback" role="status"></p>
+          <ul id="voiceReminderHistory"></ul>
+        </section>
         <section class="site-card" aria-labelledby="timezoneTitle">
           <h2 id="timezoneTitle">Time zone</h2>
           <label class="site-filter">Display appointments in <select id="dashboardTimezone"></select></label>
@@ -280,6 +298,23 @@
         <section class="site-card" aria-labelledby="dashboardPastTitle"><h2 id="dashboardPastTitle">Appointment history</h2><div id="dashboardPast"></div></section>
       </div>
     </div>
+  </main>
+
+  <main id="voiceReminderAdmin" class="site-shell site-dashboard" tabindex="-1" hidden>
+    <section class="site-card" aria-labelledby="voiceTestTitle">
+      <h1 id="voiceTestTitle">Outbound reminder test</h1>
+      <form id="voiceTestLookup">
+        <label for="voiceTestBooking">Booking ID</label>
+        <input id="voiceTestBooking" name="booking" maxlength="21" required autocomplete="off">
+        <button class="btn btn-outline" type="submit">Review test call</button>
+      </form>
+      <div id="voiceTestPreview" hidden>
+        <p id="voiceTestDetails"></p>
+        <label class="site-whatsapp-check"><input id="voiceTestConsent" type="checkbox"> I confirm this test for the displayed destination.</label>
+        <button id="voiceTestStart" class="btn btn-primary" type="button" disabled>Start test call</button>
+      </div>
+      <p id="voiceTestStatus" role="status"></p>
+    </section>
   </main>
 
   <footer class="site-footer">
@@ -639,20 +674,21 @@
   </div><!-- /booking-overlay -->
 
   <!-- CityHealth Agora integration (load order matters) -->
-  <script src="js/config.js"></script>
-  <script src="js/auth.js"></script>
-  <script src="js/time.js"></script>
-  <script src="js/agora.js"></script>
-  <script src="js/app.js"></script>
-  <script src="js/booking.js"></script>
-  <script src="js/consultation-rtc.js"></script>
-  <script src="js/scribe-live.js"></script>
-  <script src="js/consultation.js"></script>
-  <script src="js/appointments.js"></script>
-  <script src="js/portal.js"></script>
-  <script src="js/clinical.js"></script>
-  <script src="js/whatsapp.js"></script>
-  <script src="js/dashboard.js"></script>
+  <script src="/js/config.js"></script>
+  <script src="/js/auth.js"></script>
+  <script src="/js/time.js"></script>
+  <script src="/js/agora.js"></script>
+  <script src="/js/app.js"></script>
+  <script src="/js/booking.js"></script>
+  <script src="/js/consultation-rtc.js"></script>
+  <script src="/js/scribe-live.js"></script>
+  <script src="/js/consultation.js"></script>
+  <script src="/js/appointments.js"></script>
+  <script src="/js/portal.js"></script>
+  <script src="/js/clinical.js"></script>
+  <script src="/js/whatsapp.js"></script>
+  <script src="/js/outbound-voice.js"></script>
+  <script src="/js/dashboard.js"></script>
 
 <!-- CityHealth call screen split layout: conversation + dynamic context widget -->
 <style id="cityHealthSplitConversationUiStyles">

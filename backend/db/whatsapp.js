@@ -260,7 +260,16 @@ function whatsappRepository(db, config, clock) {
     });
   }
 
-  return { contact, destination, eligible, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent,
+  function verifiedDestination(patient) {
+    const row = contact(patient);
+    if (!config.key || !verified(row) || db.get('SELECT active FROM users WHERE id=?', patient)?.active !== 1) return null;
+    const phone = open(row);
+    if (!phonePattern.test(phone) || destination(phone) !== row.phone_hash) return null;
+    return { phone, hash: row.phone_hash, masked: '•••• ' + phone.slice(-4), verifiedAt: row.verified_at };
+  }
+
+  const matchesDestination = (phone, expected) => Boolean(config.key && phonePattern.test(phone) && destination(phone) === expected);
+  return { verifiedDestination, matchesDestination, contact, destination, eligible, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent,
     event, update, startAttempt, finishAttempt, accepted, receipt, button, maintenance };
 }
 
