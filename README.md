@@ -152,3 +152,55 @@ npm audit
 ```
 
 Tests use synthetic users, temporary databases, locally signed token fixtures, browser RTC mocks, and mocked Agora REST. The Phase 3 suite covers dashboard authorization, discovery filters, local-day conversion including DST, cancellation and rescheduling interactions, consultation visibility, and session expiry. Phase 3 browser smoke checks used isolated Chromium at 1440×900, 820×1024, and 390×844 with a synthetic database. They covered keyboard focus, discovery, explicit confirmation, timezone changes, both dashboards, rescheduling, cancellation, sign-out, the voice demo, consultation availability, and session expiry. For a live verification, use a token-enabled Agora project and two synthetic identities in separate browser sessions. Verify microphone and camera behavior, join and renewal through the actual Agora network, and Phase 1 voice booking with valid provider credentials.
+
+## Phase 5 — Optional clinical scribe
+
+The scribe is off by default. Joining or remaining in an RTC call never grants consent. After joining, each participant can open **Optional clinical scribe**, read the notice, and choose **Consent to transcription and AI drafting** or **Decline**. Both participants must give current, versioned affirmative consent and have active consultation grants. Declining leaves the call available. Either participant can withdraw during the call. The application revokes transcript intake immediately, initiates provider stop, and retries until provider stop is confirmed. The assigned doctor can also stop transcription without withdrawing consent. Hiding live captions only changes the viewer’s display.
+
+### Deployment and provider setup
+
+Enable Real-Time Speech-to-Text on the Agora project that hosts the consultation RTC channel. Use its App ID, App Certificate, and REST customer credentials. Set `CITYHEALTH_SCRIBE_ENABLED=true`, supply a unique 32-byte encryption key as 64 hexadecimal digits in `CITYHEALTH_CLINICAL_KEY`, and set `CITYHEALTH_SCRIBE_OPENAI_KEY` to the designated clinical API project’s key. It falls back to the existing `OPENAI_API_KEY` when blank. The other booking, avatar, and TTS services retain their own configuration. Keep the key separate from the database and its backups.
+
+| Setting | Default or purpose |
+|---|---|
+| `AGORA_API_BASE` | The scribe uses `https://api.agora.io` |
+| `AGORA_STT_LANGUAGES` | `en-US` with up to four comma-separated Agora-supported language tags |
+| `CITYHEALTH_SCRIBE_MODEL` | `gpt-4o-2024-08-06` or a compatible Chat Completions Structured Outputs model |
+| `CITYHEALTH_SCRIBE_TIMEOUT_MS` | `15000` per provider request |
+| `CITYHEALTH_TRANSCRIPT_DAYS` | `7` for finalized transcript and unapproved revisions |
+| `CITYHEALTH_SUMMARY_DAYS` | `90` for approved summaries and their approved revision content |
+
+Store environment settings in a secret manager for deployments. Serve the app and media permissions over HTTPS. For clinical use, configure restricted encrypted volumes and backups, a documented key-rotation and deletion procedure, authenticated appointment provisioning, clinical content monitoring that excludes payloads, and organizational governance over access, retention, residency, and provider contracts. Confirm whether Agora's service, deployment region, and contract are appropriate for the data. OpenAI requests use `store: false`. Verify the account-level retention settings and applicable contract independently. OpenAI requires an executed BAA and eligible configuration for U.S. HIPAA-regulated PHI. Deploy and verify with synthetic consultations before using any real patient information. [Agora RTC security](https://docs.agora.io/en/realtime-media/rtc/reference/security) · [OpenAI API data controls](https://developers.openai.com/api/docs/guides/your-data) · [OpenAI BAA guidance](https://help.openai.com/en/articles/8660679-getting-a-business-associate-agreement-for-the-openai-api)
+
+### Task lifecycle and transcript delivery
+
+The backend uses Agora Real-Time STT **7.x** via `/api/speech-to-text/v1/projects/{appId}` with Basic authentication. A dedicated RTC publisher UID is distinct from both participants, the booking agent, and the avatar. The backend scopes its RTC token to the appointment room and deadline. Agora subscribes only to the assigned patient and doctor UIDs. The adapter starts with `POST /join`, queries `GET /agents/{agentId}`, stops with `POST /agents/{agentId}/leave`, and uses `GET /agents` filtered by room to reconcile a lost start response. The job is reserved transactionally before contacting Agora, and its provider ID and lifecycle state are persisted. [Agora v7 start](https://docs.agora.io/en/api-reference/api-ref/speech-to-text/join) · [Agora v7 agent list](https://docs.agora.io/en/api-reference/api-ref/speech-to-text/list)
+
+Agora emits **gzip-compressed JSON** via the Web RTC `stream-message` event. Browsers filter by the allocated STT publisher UID, decode each `transcript.results[]` segment, and distinguish interim captions from finalized text. The attending doctor’s browser relays finalized packets using its authenticated, session-bound consultation grant. The backend maps speaker UIDs to the persisted participant IDs, validates bounds and format, and stores finalized segments separately by speaker and provider task. Retransmissions are deduplicated and delivery order may differ from transcript order. The existing voice-booking data stream is independent. [Agora caption format](https://docs.agora.io/en/realtime-media/speech-to-text/build/process-transcription-data/parse-data)
+
+Durable transcripts are client-relayed and can miss packets during disconnection, unsupported browser decompression, or immediate completion. The server cannot independently verify that a relayed packet came from Agora. A verified server-side receiver and validation of end-to-end packet delivery are needed if the deployment requires independently authenticated or complete transcripts. Use current Chrome, Edge, Firefox, or Safari builds with Web RTC and `DecompressionStream('gzip')` support. The ordinary call can continue when captions or scribing fail.
+
+Run one CityHealth process per SQLite database for scribe reconciliation. The worker checks deadlines and grants, stops tasks when a participant leaves or signs out or the appointment concludes, and attempts to stop persisted or orphaned tasks on restart. Keep Agora credentials available until pending stops are confirmed. If the Agora control API is unreachable, browser intake stops immediately but provider-side transcription can continue until Agora receives the stop or the service RTC access expires. Keep the feature off until the live data and stop path have been verified.
+
+### Review, access, and retention
+
+Once the consultation is completed, **Consultation notes** opens the assigned doctor’s review panel. Generate a draft from the finalized transcript or write a doctor revision manually. The model proposes full, speaker-attributed excerpts. CityHealth verifies them against the source segments and discards unsupported excerpts, including patient quotes offered as clinical findings, assessment, plan, or follow-up. Empty fields show **Not documented**. The doctor must check misrecognition, gaps, uncertainty, and flags, save a revision, and separately confirm approval. Saved revision numbers detect concurrent edits. Patients see pending review or an approved summary and can download a plain-text copy. They have no transcript or unapproved draft access. Approval creates a metadata-only internal event and sends no notification.
+
+Migration `002-clinical-scribe.sql` adds consent history, provider tasks, finalized segments, revisions, approvals, approved summaries, clinical access events, and an internal outbox. Transcript and note content is sealed with AES-256-GCM before SQLite storage. Withdrawal deletes retained transcript and unapproved revisions for that consultation and cancels outstanding draft generation. An already approved summary remains subject to its own retention period. The worker removes expired content and outbox payloads. Non-content task, consent, approval, and access metadata remains for audit. Locally deleted content may remain in encrypted backups until their retention expires. Provider data already received and files downloaded by patients are subject to separate retention controls.
+
+| Method | Authenticated appointment endpoint suffix | Access |
+|---|---|---|
+| GET | `/scribe` | Patient and assigned doctor |
+| POST | `/scribe/consent` | Only the participant making their own choice |
+| POST | `/scribe/stop`, `/scribe/retry`, `/scribe/segments` | Assigned doctor with an active grant for segment intake |
+| GET | `/documentation` | Assigned doctor with an optional `revision` query |
+| POST | `/documentation/generate`, `/documentation/revisions`, `/documentation/approve` | Assigned doctor |
+| GET | `/summary` | Owning patient for an approved, unexpired summary |
+
+### Verification and troubleshooting
+
+- Run `npm test` for the synthetic provider, API authorization, lifecycle, storage, and review tests. Run `npm audit` and JavaScript syntax checks.
+- Run `node scripts/phase5-browser.js` with Playwright Core available through `CITYHEALTH_PLAYWRIGHT` and an installed Chromium executable specified by `CITYHEALTH_CHROME`. The test creates an isolated local server and synthetic accounts and mocks RTC, STT, and OpenAI.
+- For the live smoke test, follow the Phase 4 two-browser setup with synthetic accounts. Enable the scribe, join both roles, and confirm neither join nor one acceptance starts STT. Decline once and verify that RTC continues. Accept with both users, speak separate synthetic phrases, and compare both labels, live captions, and the finalized transcript. Toggle captions independently. Test withdrawal in a separate booking and verify the Agora task actually stops, transcript rows disappear, and video continues. Reopen the server with a synthetic task in progress and verify it is closed by reconciliation.
+- Complete another synthetic call, generate and edit a note as the assigned doctor, then confirm approval. Verify the patient sees the approved summary only after approval and a different authenticated patient or doctor cannot retrieve it.
+- If the scribe does not start, verify valid grants, both decisions, the official Agora project service toggle, supported languages, and Agora REST access. If captions display but segments do not appear in the review panel, verify the assigned doctor’s browser can decompress gzip and can reach the authenticated segment endpoint. If generation fails, verify the OpenAI model and project configuration or save a doctor revision.
