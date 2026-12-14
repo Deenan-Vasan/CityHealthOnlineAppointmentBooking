@@ -311,3 +311,65 @@ The worker exposes `enqueueReminder({ bookingId, dueAt, idempotencyKey })`, `eli
 - Run `npm test` for mocked PSTN, Engine and tool HTTP flows. Run `node scripts/phase7-browser.js` with `CITYHEALTH_PLAYWRIGHT` pointing to Playwright Core and `CITYHEALTH_CHROME` to an installed Chromium executable. The browser test uses a synthetic verified account and checks the operator confirmation in dry-run mode.
 - For a live smoke test, use a consented and verified test number under your control. Verify the configured region, Vobiz outbound termination and caller ID, provider permissions, and authenticated relay with your operators. In `/admin/voice-reminders`, sign in as administrator, review the appointment and destination, and deliberately confirm the live test. Verify PSTN ringing, the automated greeting, both directions of audio, signed-in call confirmation, accurate appointment information, structured outcome, hangup, and both resource stops. Use only synthetic appointment information.
 - If the agent starts but no phone rings, inspect the provisioned outbound gateway, CIDR rules, carrier credentials, caller ID and destination permissions. If the phone rings but details remain unavailable, check the relay’s bridge event and the patient’s signed-in confirmation. If a trigger times out, inspect provider and carrier state before attempting a new call. Never bypass the unknown or duplicate-call restrictions.
+
+## Phase 8 — Appointment reminder scheduler
+
+The scheduler is off by default. It plans and enqueues timed reminders in SQLite. The existing WhatsApp outbox and outbound SIP worker perform delivery. Booking, cancellation, and reschedule confirmations still use the Phase 6 transaction triggers. The Phase 5 approval event still produces the Phase 6 generic summary alert after doctor approval. The scheduler does not produce those immediate events.
+
+### Default timeline
+
+| When | Message or call |
+|---|---|
+| After booking commits | Existing WhatsApp confirmation |
+| 24 hours before a regular appointment | WhatsApp appointment reminder |
+| 24 hours before a confirmed follow-up | WhatsApp follow-up reminder in place of the regular 24-hour reminder |
+| 2 hours before | AI voice reminder if permitted and attendance has not been confirmed |
+| 15 minutes before | WhatsApp consultation join reminder |
+| After the attending doctor approves | Existing WhatsApp summary-availability alert with authenticated dashboard access |
+
+Offsets are elapsed durations before a stored UTC appointment time. They remain the same duration across daylight-saving changes. For an appointment booked after the advance WhatsApp or voice threshold, that reminder is skipped. A short-notice join reminder can be queued immediately if more than five minutes remain. Existing advance WhatsApp jobs expire at the earlier of two hours after their due time or the voice threshold. Voice jobs expire at the earlier of 30 minutes after their due time or the join threshold. Join jobs expire five minutes before the start. Recovery only dispatches jobs inside these windows.
+
+Voice quiet hours use the patient’s saved IANA time zone and the Phase 7 permitted hours. The clinic’s configured zone is the default until the patient chooses one. A voice job can wait until the next permitted local time within its delivery window. Destination restrictions, the verified phone generation, separate voice consent, rate and concurrency budgets, and the Phase 7 emergency stop still apply. Voicemail and busy or no-answer handling remain with the voice worker. A provider timeout or unknown initiation outcome does not cause another dial.
+
+### Lifecycle and authorization
+
+Migration `005-unified-reminders.sql` adds appointment revisions, durable jobs and leases, delivery-status snapshots, patient calling time zones, attendance, scheduler controls, and a follow-up relationship. The booking transaction records a revision for each new booking or reschedule. Cancellation and terminal appointment changes invalidate future jobs transactionally. Rescheduling retains its Booking ID and creates a new revision with the updated clinician and slot. Both provider workers recheck the current revision and eligibility before sending. An external request already accepted by a provider may still complete. The voice worker requests cleanup of an obsolete active call.
+
+The signed-in patient can confirm attendance for their current appointment. The scheduler also recognizes the existing validated WhatsApp attendance quick reply and the authenticated Phase 7 call outcome. Each confirmation applies to that appointment revision and suppresses scheduled voice reminders without changing the appointment status. After rescheduling, the new revision requires its own response.
+
+A follow-up is a new confirmed booking linked to a completed appointment owned by the same patient. Use **Book follow-up** on the completed appointment and go through the usual slot review and confirmation. A completed origin can have one upcoming follow-up at a time. The scribe and draft text cannot create bookings. Reminder templates contain no MRN, clinical text, or account credentials.
+
+### Worker and configuration
+
+| Setting | Default |
+|---|---|
+| `CITYHEALTH_REMINDERS_ENABLED` | `false` |
+| `CITYHEALTH_REMINDERS_DRY_RUN` | `true` |
+| `CITYHEALTH_REMINDER_WHATSAPP_HOURS_BEFORE` | `24` |
+| `CITYHEALTH_REMINDER_VOICE_HOURS_BEFORE` | `2` |
+| `CITYHEALTH_REMINDER_JOIN_MINUTES_BEFORE` | `15` |
+| `CITYHEALTH_REMINDER_FOLLOWUP_HOURS_BEFORE` | `24` |
+| `CITYHEALTH_REMINDER_WORKER_INTERVAL_MS` | `10000` |
+| `CITYHEALTH_REMINDER_MAX_ATTEMPTS` | `3` coordinator attempts |
+| `CITYHEALTH_REMINDER_BATCH_SIZE` | `10` jobs per cycle, processed sequentially |
+
+The two advance WhatsApp offsets must exceed the voice offset, and the voice offset must exceed the join offset. Changing offsets applies when a revision is first planned. Pending reminders of an already planned revision retain its stored timeline. Run the existing `npm start` process and configure the individual Phase 6 and Phase 7 switches explicitly. The scheduler cannot turn on a disabled provider. Scheduler dry run evaluates eligibility and records a simulated result without inserting a provider event. It consumes the due simulation, so it does not become a live send when the mode changes. Individual provider dry-run controls still apply when the scheduler is live.
+
+The SQLite design runs one active scheduler per database with a renewable two-minute owner and job lease. An idempotency key is scoped to the appointment revision, reminder kind, channel, and offset. The same SQLite transaction writes the provider queue row and finalizes the claimed scheduler job. A crash before commit leaves the lease recoverable. Failures back off and stop at their attempt or deadline limit. Provider sends and reconciliation happen outside those transactions. Provider status is copied into the reminder history, and a queued row does not imply delivery. A multi-instance PostgreSQL deployment would need database-clock leases, row locking such as `FOR UPDATE SKIP LOCKED`, fencing on finalization, and equivalent unique keys and transaction boundaries for the channel queues.
+
+### Dashboard and endpoints
+
+Patients see the schedule, confirmed attendance, and follow-up bookings on their dashboard alongside the existing WhatsApp and AI call preferences and histories. Administrators can open `/admin/reminders` to review policy, counts, and worker heartbeat, pause or resume an enabled deployment, preview a dry run, or reconcile eligible due jobs. These controls provide no arbitrary recipient, dialing, or messaging capability.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/appointments` with optional `followUpFor` | Confirm a slot against an owned completed appointment |
+| `GET /api/patients/me/reminders` | Authorized patient schedule, attendance, and provider status |
+| `POST /api/patients/me/reminders/time-zone` | Set the patient’s quiet-hours zone |
+| `POST /api/appointments/{bookingId}/attendance` | Confirm attendance as the booking’s patient |
+| `GET /api/admin/reminders` | Administrator policy, counts, and health |
+| `POST /api/admin/reminders/pause`, `/preview`, `/reconcile` | Pause or resume, preview without delivery, or process eligible jobs |
+
+### Verification and deployment
+
+Run `npm test` and `npm audit`. Run `node scripts/phase8-browser.js` with `CITYHEALTH_PLAYWRIGHT` set to Playwright Core and `CITYHEALTH_CHROME` to a Chromium executable. The tests use synthetic appointments and mocked providers. The scheduler is intended to run with the application and both channel workers using the same SQLite database. Before enabling production delivery, validate the Phase 6 approved Utility templates and Phase 7 provisioned relay, calling configuration, and jurisdiction-specific controls. Review health and suppressed counts and keep delivery credentials on the server. Automated tests place no PSTN calls and send no live WhatsApp messages.
