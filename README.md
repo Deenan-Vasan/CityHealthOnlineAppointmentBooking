@@ -10,7 +10,7 @@ Phase 3 adds a responsive homepage and searchable doctor directory, a review-and
 - `js/portal.js` handles discovery and navigation. `js/appointments.js` handles both manual reservations and HealthBook AI proposals. `js/dashboard.js` renders role-scoped records and lifecycle actions. User-controlled strings are inserted as text.
 - The reservation form has a separate review step. Only the explicit confirmation sends the selected persisted slot ID. A conflict reloads the current available times. Successful responses show the Booking ID returned by the server.
 - `js/time.js` defaults to the browser's IANA timezone and stores only the selected display timezone in local storage. The dashboard, booking review, and live voice calendar display localized dates with offsets. UTC storage and the UTC API contract are unchanged. Date searches fetch the surrounding UTC days, then filter by the selected local date to handle midnight and daylight-saving transitions.
-- Appointment details show the consultation window and current status. The join action rechecks the appointment on the server, then opens the existing Phase 2 RTC client. The assigned doctor can complete an eligible consultation in that client. Phase 4 owns end-to-end media experience work. No medical AI agent or scribe is started by the dashboard.
+- Appointment details show the consultation window and current status. The join action rechecks the appointment on the server, then opens the Phase 4 device check and RTC room. The assigned attending doctor can complete an eligible consultation after confirmation.
 
 Hero asset `assets/cityhealth-consultation.jpg` was generated with built-in ImageGen. Generation prompt:
 
@@ -63,9 +63,52 @@ To migrate existing **synthetic development** accounts, set `CITYHEALTH_ACCOUNTS
 3. Patients and assigned doctors can see their bookings. Patients can reschedule before the appointment begins. Both participants can cancel before the scheduled start if the consultation has not started. Rescheduling keeps the Booking ID and creates a new channel, participant roster, and grant scope. The old room is cancelled and cannot renew tokens.
 4. The patient and assigned doctor can join from ten minutes before the scheduled time until the slot ends, subject to the appointment status. Both may publish audio and opt in to camera video. Each receives an RTC-only AccessToken2 bound to a server-generated channel and numeric UID. The database also reserves distinct agent and avatar identities. Consultation join does not start an AI agent, capture transcripts, or enable scribing.
 5. The room starts scheduled, becomes ready in the join window, and becomes in progress once both participants report joining. The assigned attending doctor can mark an active consultation complete. At the slot end, an in-progress call becomes completed and an unstarted call becomes no-show. Read and join operations reconcile elapsed rooms against the stored timestamps. Join and leave reports are client-reported activity, so they are not independent provider evidence of attendance.
-6. Renewal requires the session cookie, the opaque consultation grant, current appointment ownership, and a still-open room. Grants are stored as hashes, bound to the sign-in session, and expire in two minutes or at session/slot expiry. Logout, cancellation, rescheduling, and completion stop further renewal. Tokens already issued to Agora may remain usable until their short expiry. After a server restart, sign in again. The database preserves rooms and lifecycle. A grant from the prior session can block another sign-in session for up to two minutes.
+6. Renewal requires the session cookie, the opaque consultation grant, current appointment ownership, and a still-open room. Grants are stored as hashes, bound to the sign-in session, and expire in two minutes or at session/slot expiry. Logout, cancellation, rescheduling, and completion stop further renewal. Tokens already issued to Agora may remain usable until their short expiry. After a server restart, sign in again. The database preserves rooms and lifecycle. A prior active grant can block another join attempt for up to two minutes.
 
 [Agora AccessToken2](https://docs.agora.io/en/realtime-media/rtc/build/authenticate-users/deploy-token-server) · [Web RTC SDK](https://api-ref.agora.io/en/video-sdk/web/4.x/interfaces/iagorartcclient.html) · [Conversational AI v2 join](https://docs.agora.io/en/api-reference/api-ref/conversational-ai/join)
+
+## Doctor–patient consultation
+
+### Architecture and pre-join
+
+Open the assigned appointment from the patient or doctor dashboard and choose **Join consultation**. The dashboard fetches fresh appointment details, including the assigned doctor, booking reference, scheduled time, and whether the window is open. The device check shows this information without requesting a grant or activating devices.
+
+- Choose **Test microphone** to request browser audio permission and see the input meter. The meter measures the local input without playing it back.
+- Choose **Preview camera** to request video permission and see a local self-view. The input selectors use browser device enumeration. Browsers may hide device names until the user grants permission.
+- Switch inputs with the selectors. A previously enabled but currently muted or disabled input applies the selection when turned back on. Turn the camera off for audio-only participation. You may also enter with both devices off and enable them individually in the room.
+- Only **Join consultation** requests the appointment grant. **Back to appointments**, **Leave consultation**, sign-out, and page navigation release the local tracks. During the call, **Mute microphone** stops sending audio with the Agora microphone track’s `setMuted` method. It can still hold the device until exit. Camera off uses `setEnabled(false)`, and in-call device changes use `setDevice`.
+
+`js/consultation.js` renders the device check and call UI. `js/consultation-rtc.js` owns the existing Agora Web SDK **4.24.3** client, tracks, subscriptions, device listeners, and timers. It publishes the chosen tracks and subscribes only to the server-assigned peer UID. Audio and video events are independent. The connection indicator follows Agora client and media reconnection events, and peer presence follows Agora events for that UID. The duration shows time since the current browser joined. It is not a clinical record. A transient interruption keeps the existing channel and UID while Agora reconnects. A terminal failure returns the user to an explicit device-check retry. [Agora Web RTC client reference](https://api-ref.agora.io/en/video-sdk/web/4.x/interfaces/iagorartcclient.html) · [Agora local track reference](https://api-ref.agora.io/en/video-sdk/web/4.x/interfaces/ilocaltrack.html)
+
+### Authorization and renewal
+
+The existing appointment endpoints are `POST /api/appointments/:bookingId/consultation/join`, `/renew`, and `/events`. They enforce the signed-in participant, room state, and join window on the server. A participant can hold one active grant, including across tabs with the same sign-in. A previous grant may block a rejoin for up to two minutes if the browser could not deliver its leave event.
+
+Responses contain two deadlines. `grantExpiresAt` applies to the opaque CityHealth grant used for renewals and authorized lifecycle reports. `rtcExpiresAt` describes the signed Agora AccessToken2 lifetime, rounded down to whole seconds. Both are capped at two minutes and by the room and sign-in expiry. The browser uses `serverTime` to translate the deadlines onto a monotonic local timer. The early timer and Agora expiry callback share one renewal request and call `renewToken` on the existing client. An interrupted request can retry within the known deadline. Revocation, room closure, and token expiry stop the media session. A token already issued to Agora can remain valid until its short expiry even after CityHealth has revoked renewal. [Agora AccessToken2](https://docs.agora.io/en/realtime-media/rtc/build/authenticate-users/deploy-token-server)
+
+A successful SDK join and any requested publishing are followed by the authenticated, client-reported `joined` event. Both authorized client reports move a ready room to in progress. A patient leaving releases their grant and does not complete the appointment. The attending doctor must use **Complete consultation**, then **Confirm completion**. The app displays completion after the server accepts it. Elapsed rooms reconcile on access to completed or no-show as appropriate. Client-reported attendance is not independent Agora attendance evidence.
+
+Consultations send audio and video only to the authorized Agora room. They do not start the separate HealthBook AI service, avatars, transcription, recording, or a scribe. The interface uses only the authorized appointment fields. MRNs remain on the patient profile. RTC tokens and consultation grants stay in browser memory and are not logged or put in URLs.
+
+### Two-browser manual smoke test
+
+Use a supported WebRTC browser, such as current Chrome, Edge, Firefox, or Safari, and HTTPS or localhost. Allow camera and microphone prompts only for the synthetic test. Mobile screen sizes were checked in Chrome at emulated widths. Real-device interoperability and live Agora media still require verification.
+
+1. Configure `AGORA_APP_ID` and `AGORA_APP_CERTIFICATE` for a token-enabled test project. Run `npm run db -- seed` with separate synthetic passwords, then `npm start`. Keep provider credentials out of source and test logs.
+2. In two independent browser profiles, sign in as `synthetic-patient` and `synthetic-doctor-general`. Book one of that doctor's upcoming slots. Refresh both dashboards within ten minutes of the start time.
+3. Open the device check from each dashboard. Verify that permissions are requested only after a device button is clicked. Test the microphone meter, camera preview, device selection, and cancelling the device check.
+4. Join the same Booking ID in both profiles. With headphones or separated devices, verify both directions of audio and video. On one side turn the camera off and back on, mute and unmute the microphone, and switch devices if available.
+5. Remain connected for at least 100 seconds with time remaining in the slot. Confirm the renewal request succeeds without an AV interruption. If practical, briefly interrupt one participant's network and confirm a recovery on the same room. Leave from the patient browser and check that it releases the devices and that the appointment has not been marked completed.
+6. On the doctor side, choose **Complete consultation** and confirm. Check both dashboards for the completed state. Never copy a token, request body, or grant from browser tools into a report.
+
+| Symptom | Check |
+|---|---|
+| Join is unavailable | Use the assigned account, refresh the dashboard, and verify the appointment window and test Agora configuration. |
+| Permission is denied or a device is missing | Check site permissions and OS settings. Close other apps that hold the device, choose another input, or join with video off. |
+| The peer is present with no sound | Check their microphone status and use **Play remote audio** if autoplay was blocked. |
+| The connection is interrupted | Allow the reconnect indicator to clear. If access expires, return to the dashboard, refresh, and reopen the device check. |
+| Rejoin reports an active grant | Close the other tab or sign-in session, or allow the previous short lease to expire. |
+| Duplicate audio on one computer | Use headphones or mute one test browser while checking the other direction. |
 
 ## REST endpoints
 
