@@ -4,6 +4,7 @@ const path = require('node:path');
 const { scribeConfig } = require('./config/scribe');
 const { whatsappConfig } = require('./config/whatsapp');
 const { outboundVoiceConfig } = require('./config/outbound-voice');
+const { reminderConfig } = require('./config/reminders');
 
 const roles = ['patient', 'doctor', 'administrator'];
 const accountId = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -78,7 +79,7 @@ function loadConfig(env) {
   const whatsapp = whatsappConfig(env);
   return { port, host, secureCookie, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON),
     databasePath: path.resolve(env.CITYHEALTH_DATABASE_PATH || path.join(__dirname, '..', 'data', 'cityhealth.sqlite')), agora,
-    scribe: scribeConfig(env, agora), whatsapp, outboundVoice: outboundVoiceConfig(env, agora, whatsapp) };
+    scribe: scribeConfig(env, agora), whatsapp, outboundVoice: outboundVoiceConfig(env, agora, whatsapp), reminders: reminderConfig(env) };
 }
 
 module.exports = { loadConfig, loadAccounts, accountId };

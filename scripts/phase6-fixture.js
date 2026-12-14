@@ -19,8 +19,8 @@ const summaryDefinition = { body: 'A consultation summary is available. Sign in 
 const templates = { cityhealth_appointment_confirmation: definition, cityhealth_appointment_rescheduled: definition,
   cityhealth_appointment_cancelled: definition, cityhealth_consultation_summary: summaryDefinition };
 
-function registry(approved = 'approved') {
-  return Object.entries(templates).map(([name, item]) => ({
+function registry(approved = 'approved', definitions = templates) {
+  return Object.entries(definitions).map(([name, item]) => ({
     name, language: 'en_US', status: approved, category: 'UTILITY', channel_id: channel, waba_id: waba,
     components: [{ type: 'BODY', text: item.body }, ...(item.buttons ? [{ type: 'BUTTONS',
       buttons: ['Confirm Attendance', 'Reschedule', 'Cancel Appointment'].map(text => ({ type: 'QUICK_REPLY', text })) }] : [])],
@@ -28,7 +28,8 @@ function registry(approved = 'approved') {
 }
 
 async function fixture(t, options = {}) {
-  let rows = registry(options.approval);
+  const definitions = { ...templates, ...options.extraTemplates };
+  let rows = registry(options.approval, definitions);
   const sends = [];
   const calls = [];
   const test = await makeFixture({ admin: options.admin, starts: options.starts, leadMs: options.leadMs,
@@ -38,7 +39,7 @@ async function fixture(t, options = {}) {
     CITYHEALTH_WHATSAPP_DATA_KEY: 'd'.repeat(64), CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN: origin,
     VOBIZ_AUTH_ID: auth, VOBIZ_AUTH_TOKEN: 'synthetic account API token', VOBIZ_WHATSAPP_CHANNEL_ID: channel,
     VOBIZ_WHATSAPP_WABA_ID: waba, VOBIZ_WHATSAPP_PHONE_NUMBER_ID: phoneId, VOBIZ_WHATSAPP_BUSINESS_PHONE: business,
-    VOBIZ_WHATSAPP_WEBHOOK_SECRET: secret, CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS: JSON.stringify(templates), ...options.env,
+    VOBIZ_WHATSAPP_WEBHOOK_SECRET: secret, CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS: JSON.stringify(definitions), ...options.env,
   }, whatsappTransport: async (url, init) => {
     calls.push([url, init]);
     assert.ok(url.startsWith('https://api.vobiz.ai/api/v1/messaging/'));

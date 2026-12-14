@@ -295,6 +295,17 @@
           <p class="site-status" id="dashboardStatus" role="status">Checking your session…</p>
           <div id="dashboardUpcoming"></div>
         </section>
+        <section class="site-card" id="reminderSchedule" aria-labelledby="reminderScheduleTitle" hidden>
+          <div class="site-card-heading"><h2 id="reminderScheduleTitle">Reminder schedule and attendance</h2>
+            <button id="reminderScheduleRefresh" class="btn btn-outline" type="button">Refresh schedule</button>
+          </div>
+          <form id="reminderTimeZoneForm" class="site-actions">
+            <label for="reminderTimeZone">Quiet-hours time zone</label><select id="reminderTimeZone"></select>
+            <button class="btn btn-outline" type="submit">Save calling time zone</button>
+          </form>
+          <p id="reminderScheduleStatus" role="status"></p>
+          <div id="reminderScheduleCards"></div>
+        </section>
         <section class="site-card" aria-labelledby="dashboardPastTitle"><h2 id="dashboardPastTitle">Appointment history</h2><div id="dashboardPast"></div></section>
       </div>
     </div>
@@ -303,6 +314,7 @@
   <main id="voiceReminderAdmin" class="site-shell site-dashboard" tabindex="-1" hidden>
     <section class="site-card" aria-labelledby="voiceTestTitle">
       <h1 id="voiceTestTitle">Outbound reminder test</h1>
+      <p><a href="/admin/reminders">Reminder scheduler</a></p>
       <form id="voiceTestLookup">
         <label for="voiceTestBooking">Booking ID</label>
         <input id="voiceTestBooking" name="booking" maxlength="21" required autocomplete="off">
@@ -314,6 +326,21 @@
         <button id="voiceTestStart" class="btn btn-primary" type="button" disabled>Start test call</button>
       </div>
       <p id="voiceTestStatus" role="status"></p>
+    </section>
+  </main>
+
+  <main id="reminderAdmin" class="site-shell site-dashboard" tabindex="-1" hidden>
+    <section class="site-card" aria-labelledby="reminderAdminTitle">
+      <h1 id="reminderAdminTitle">Reminder scheduler</h1>
+      <p><a href="/admin/voice-reminders">Outbound reminder test</a></p>
+      <dl id="reminderAdminStats" class="site-facts"></dl>
+      <div class="site-actions">
+        <button id="reminderPause" class="btn btn-outline" type="button" disabled>Pause scheduler</button>
+        <button id="reminderAdminRefresh" class="btn btn-outline" type="button">Refresh status</button>
+        <button id="reminderPreview" class="btn btn-outline" type="button">Verify dry run</button>
+        <button id="reminderReconcile" class="btn btn-primary" type="button" disabled>Reconcile due jobs</button>
+      </div>
+      <p id="reminderAdminStatus" role="status"></p>
     </section>
   </main>
 
@@ -688,6 +715,7 @@
   <script src="/js/clinical.js"></script>
   <script src="/js/whatsapp.js"></script>
   <script src="/js/outbound-voice.js"></script>
+  <script src="/js/reminder-schedule.js"></script>
   <script src="/js/dashboard.js"></script>
 
 <!-- CityHealth call screen split layout: conversation + dynamic context widget -->

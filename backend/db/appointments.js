@@ -6,7 +6,7 @@ const { HttpError } = require('../middleware/security');
 const halfHour = 30 * 60 * 1000;
 const appointmentQuery = `SELECT a.id, a.patient_id AS patientId, a.doctor_id AS doctorId,
   u.display_name AS doctorName, p.display_name AS patientName, s.name AS specialty,
-  a.slot_id AS slotId, a.starts_at AS startsAt, v.ends_at AS endsAt, a.status
+  a.slot_id AS slotId, a.starts_at AS startsAt, v.ends_at AS endsAt, a.status, a.follow_up_from AS followUpFor
   FROM appointments a JOIN doctors d ON d.user_id=a.doctor_id JOIN users u ON u.id=d.user_id
   JOIN users p ON p.id=a.patient_id JOIN specialties s ON s.id=d.specialty_id
   JOIN availability v ON v.id=a.slot_id`;
@@ -76,14 +76,21 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
     accounts.audit(actor, 'appointment_' + action, appointmentId);
   }
 
-  function reserve(user, slotId, prepareConsultation) {
+  function reserve(user, slotId, prepareConsultation, followUpFor = null) {
     return db.transaction(() => {
+      if (followUpFor) {
+        const original = owned(user, followUpFor);
+        if (user.role !== 'patient' || original.status !== 'completed' ||
+            db.get("SELECT 1 FROM appointments WHERE follow_up_from=? AND status='scheduled'", followUpFor)) {
+          throw new HttpError(409, 'A new follow-up requires a completed appointment with no upcoming follow-up.');
+        }
+      }
       const slot = slotFor(slotId, user.id);
       let id;
       do { id = 'CH-' + randomBytes(9).toString('hex').toUpperCase(); } while (find(id));
       const now = clock();
-      db.run(`INSERT INTO appointments(id,patient_id,doctor_id,slot_id,starts_at,status,created_at,updated_at)
-        VALUES(?,?,?,?,?,'scheduled',?,?)`, id, user.id, slot.doctorId, slot.id, slot.startsAt, now, now);
+      db.run(`INSERT INTO appointments(id,patient_id,doctor_id,slot_id,starts_at,status,created_at,updated_at,follow_up_from)
+        VALUES(?,?,?,?,?,'scheduled',?,?,?)`, id, user.id, slot.doctorId, slot.id, slot.startsAt, now, now, followUpFor);
       const appointment = find(id);
       prepareConsultation(appointment);
       history(id, user.id, 'booked', null, slot.id);

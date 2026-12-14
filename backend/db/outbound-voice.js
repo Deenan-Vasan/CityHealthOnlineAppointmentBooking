@@ -54,7 +54,7 @@ function outboundRepository(db, clock, avatarUid) {
     audit(patient, patient, null, on ? 'consent_granted' : 'consent_withdrawn');
   }
 
-  function queue(appointment, target, preferences, kind, key, actor, dueAt, dryRun) {
+  function queue(appointment, target, preferences, kind, key, actor, dueAt, dryRun, expiresAt = Infinity) {
     const existing = db.get('SELECT id FROM outbound_voice_calls WHERE event_key=?', key);
     if (existing) return find(existing.id);
     const id = randomBytes(16).toString('hex');
@@ -63,7 +63,7 @@ function outboundRepository(db, clock, avatarUid) {
       created_at,updated_at,destination_hash,destination_verified_at,destination_masked,language,dry_run)
       VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?)`,
     id, key, appointment.id, appointment.patientId, appointment.slotId, kind, actor, dueAt,
-    Math.min(appointment.startsAt, dueAt + (kind === 'test' ? 90000 : 86400000)), now, now, target.hash, target.verifiedAt,
+    Math.min(appointment.startsAt, expiresAt, dueAt + (kind === 'test' ? 90000 : 86400000)), now, now, target.hash, target.verifiedAt,
     target.masked, preferences.language, Number(dryRun));
     db.run("INSERT INTO outbound_voice_states(call_id,state,occurred_at) VALUES(?,'queued',?)", id, now);
     audit(appointment.patientId, actor, id, kind === 'test' ? 'test_queued' : 'reminder_queued');

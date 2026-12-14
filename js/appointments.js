@@ -15,6 +15,7 @@ window.CityHealthAppointments = (() => {
   const time = window.CityHealthTime;
   let roster = [];
   let editing = null;
+  let followUpFrom = null;
   let bookingUser;
   let bookingVersion = 0;
   let slotVersion = 0;
@@ -84,7 +85,7 @@ window.CityHealthAppointments = (() => {
     }
   }
 
-  async function open({ appointment, proposal, doctorId, startsAt } = {}) {
+  async function open({ appointment, proposal, doctorId, startsAt, followUpFor } = {}) {
     if (booking.open) return;
     try {
       const user = await auth.ensureUser();
@@ -103,7 +104,8 @@ window.CityHealthAppointments = (() => {
     form.reset();
     committed = false;
     editing = appointment?.id || null;
-    byId('manualBookingTitle').textContent = editing ? 'Reschedule appointment' : 'Book an appointment';
+    followUpFrom = editing ? null : followUpFor || null;
+    byId('manualBookingTitle').textContent = editing ? 'Reschedule appointment' : followUpFrom ? 'Book a follow-up' : 'Book an appointment';
     submit.textContent = editing ? 'Confirm reschedule' : 'Confirm booking';
     feedback.textContent = proposal ? 'Review the time proposed by HealthBook AI.' : '';
     time.fillSelect(timezone);
@@ -174,7 +176,7 @@ window.CityHealthAppointments = (() => {
         return;
       }
       const endpoint = editing ? '/appointments/' + editing + '/reschedule' : '/appointments';
-      const { appointment } = await auth.request(endpoint, { slotId: desired });
+      const { appointment } = await auth.request(endpoint, { slotId: desired, ...(followUpFrom ? { followUpFor: followUpFrom } : {}) });
       if (!appointment?.id || appointment.status !== 'scheduled') throw new Error('Unexpected reservation result');
       committed = true;
       review.hidden = true;

@@ -84,9 +84,12 @@ function appointmentRoutes({ appointments, consultations, scribe, clock }) {
   });
 
   router.post('/appointments', patient, limit, (req, res) => {
-    const { slotId } = validateBody(req, ['slotId']);
-    if (!matching(slotId, slotPattern)) throw new HttpError(400, 'Invalid slot.');
-    const appointment = appointments.reserve(req.session.user, slotId, consultations.prepare);
+    const { slotId, followUpFor } = validateBody(req, ['slotId', 'followUpFor']);
+    if (!matching(slotId, slotPattern) || (followUpFor !== undefined && !matching(followUpFor, bookingPattern))) {
+      throw new HttpError(400, 'Invalid slot or follow-up reference.');
+    }
+    if (followUpFor) consultations.summary(req.session.user, followUpFor);
+    const appointment = appointments.reserve(req.session.user, slotId, consultations.prepare, followUpFor);
     res.status(201).json({ appointment });
   });
 

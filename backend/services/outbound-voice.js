@@ -4,6 +4,7 @@ const { createHmac, createHash, timingSafeEqual } = require('node:crypto');
 const { HttpError } = require('../middleware/security');
 const { createOutboundAgora, identifier } = require('./outbound-agora');
 const { outboundRepository, active, activeSql } = require('../db/outbound-voice');
+const { callingWindow } = require('./reminder-time');
 
 const orgEvents = { call_initiated: 'initiated', call_ringing: 'ringing', call_answered: 'answered',
   agora_bridge_start: 'agent_active', agora_bridge_end: 'stopping', call_hangup: 'completed' };
@@ -18,26 +19,18 @@ const bearer = (header, expected) => {
   return received.length === legitimate.length && timingSafeEqual(received, legitimate);
 };
 
-function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, transport, clock, logger }) {
+function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, transport, clock, logger, scheduling }) {
   const repo = outboundRepository(db, clock, agora.avatarUid);
   const provider = createOutboundAgora({ agora, config, rtc, transport });
   const working = new Map();
   const digest = value => createHmac('sha256', config.secret).update(value).digest('hex');
   const toolToken = channel => digest('tool:' + channel);
   const languageDefault = Object.keys(config.languages)[0];
-  const callingHour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: config.timeZone });
-
-  function allowedAt(time) {
-    const hourValue = Number(callingHour.format(time));
-    return hourValue >= config.windowStart && hourValue < config.windowEnd;
+  function callingTime(patient, time, until) {
+    return callingWindow(time, scheduling?.zone(patient) || config.timeZone, config.windowStart, config.windowEnd, until);
   }
 
-  function quietEnd(now) {
-    for (let next = now - now % 60000 + 60000; next <= now + 26 * hour; next += 60000) {
-      if (allowedAt(next)) return next;
-    }
-    return now + 24 * hour;
-  }
+  const allowedAt = (time, patient) => callingTime(patient, time, time + 1) === time;
 
   function profile(patient) {
     const target = contacts.verifiedDestination(patient);
@@ -79,7 +72,9 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
     return { appointment, target, preferences };
   }
 
-  function callContext(item) {
+  function callContext(item, dispatch = false) {
+    const scheduled = scheduling?.delivery('voice', item.id, dispatch);
+    if (scheduled && !scheduled.allowed) throw new HttpError(409, 'This reminder is no longer eligible.');
     const context = eligible(item.booking_id, !item.dry_run);
     if (item.dry_run !== Number(config.dryRun) || item.slot_id !== context.appointment.slotId ||
         item.destination_hash !== context.target.hash || item.destination_verified_at !== context.target.verifiedAt ||
@@ -94,7 +89,7 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
     return db.transaction(() => {
       const { appointment, target, preferences } = eligible(bookingId);
       if (!config.testNumbers.includes(target.phone)) throw new HttpError(403, 'The verified destination is outside the test allowlist.');
-      if (!allowedAt(clock())) throw new HttpError(409, 'The clinic’s calling window is closed.');
+      if (!allowedAt(clock(), appointment.patientId)) throw new HttpError(409, 'The calling window is closed in the patient’s time zone.');
       const now = clock();
       const time = Math.floor(now / 120000);
       const sign = window => digest(JSON.stringify(['manual', session.id, appointment.id, appointment.slotId,
@@ -120,6 +115,17 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
       return repo.publicCall(repo.queue(appointment, target, preferences, 'reminder',
         'reminder:' + appointment.id + ':' + revision + ':' + idempotencyKey, null, dueAt, config.dryRun));
     });
+  }
+
+  function enqueueScheduledReminder({ bookingId, dueAt, idempotencyKey, expiresAt }) {
+    if (!validKey(idempotencyKey) || !idempotencyKey.startsWith('p8:') ||
+        !Number.isSafeInteger(dueAt) || !Number.isSafeInteger(expiresAt) || expiresAt <= Math.max(dueAt, clock())) {
+      throw new HttpError(400, 'Invalid scheduled voice reminder.');
+    }
+    const { appointment, target, preferences } = eligible(bookingId);
+    if (expiresAt >= appointment.startsAt) throw new HttpError(409, 'Reminder must precede the appointment.');
+    const key = 'reminder:' + bookingId + ':' + idempotencyKey;
+    return repo.publicCall(repo.queue(appointment, target, preferences, 'reminder', key, null, dueAt, config.dryRun, expiresAt));
   }
 
   function verify(patient, id) {
@@ -243,7 +249,7 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
       return;
     }
     let agentId;
-    try { callContext(item); } catch {
+    try { callContext(item, true); } catch {
       db.transaction(() => {
         repo.change(item.id, 'cancelled');
         db.run('UPDATE outbound_voice_attempts SET closed_at=?,pstn_ended=1,agent_stopped=1 WHERE id=?', clock(), attempt.id);
@@ -267,10 +273,10 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
     let context;
     let status;
     try {
-      callContext(item);
-      if (!allowedAt(clock()) || clock() > dialDeadline) throw new HttpError(409, 'Calling window ended.');
+      callContext(item, true);
+      if (!allowedAt(clock(), item.patient_id) || clock() > dialDeadline) throw new HttpError(409, 'Calling window ended.');
       status = await provider.queryAgent(attempt.agent_id);
-      context = callContext(repo.find(item.id));
+      context = callContext(repo.find(item.id), true);
     } catch (error) {
       repo.change(item.id, error instanceof HttpError ? 'cancelled' : 'failed',
         error instanceof HttpError ? null : 'provider_failure');
@@ -284,7 +290,7 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
       repo.change(item.id, 'failed', 'provider_failure');
       return;
     }
-    if (!allowedAt(clock())) {
+    if (!allowedAt(clock(), item.patient_id)) {
       repo.change(item.id, 'cancelled');
       return;
     }
@@ -410,17 +416,23 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
       WHERE a.closed_at IS NULL AND (?=1 OR a.next_poll_at<=? OR c.stopped_at<=?) LIMIT 30`, Number(restart), now, now)
       .map(attempt => once(attempt, () => maintain(attempt, restart)));
     if (!restart && config.enabled && !config.emergencyStop) {
-      for (const { id } of db.all("SELECT id FROM outbound_voice_calls WHERE status='queued' AND due_at<=? ORDER BY due_at LIMIT 30", now)) {
+      const allowScheduled = !scheduling || scheduling.liveDispatch();
+      const due = db.all(`SELECT c.id FROM outbound_voice_calls c WHERE c.status='queued' AND c.due_at<=?
+        AND (?=1 OR NOT EXISTS (SELECT 1 FROM reminder_jobs j WHERE j.voice_id=c.id)) ORDER BY c.due_at LIMIT 30`,
+      now, Number(allowScheduled));
+      for (const { id } of due) {
         const claimed = db.transaction(() => {
           const item = repo.find(id);
           if (item.status !== 'queued') return null;
-          try { callContext(item); } catch {
+          const guard = scheduling?.delivery('voice', id);
+          if (guard?.defer) return null;
+          try { callContext(item, true); } catch {
             repo.change(id, 'cancelled');
             return null;
           }
-          if (!allowedAt(now)) {
-            const next = quietEnd(now);
-            if (item.kind === 'test' || next >= item.deadline_at) repo.change(id, 'cancelled');
+          if (!allowedAt(now, item.patient_id)) {
+            const next = callingTime(item.patient_id, now, item.deadline_at);
+            if (item.kind === 'test' || next === null) repo.change(id, 'cancelled');
             else db.run('UPDATE outbound_voice_calls SET due_at=? WHERE id=?', next, id);
             return null;
           }
@@ -432,7 +444,7 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
     await Promise.all(pending);
   }
 
-  return { profile, consent, preview, verify, gatewayEvent, callTool, enqueueReminder, eligible, tick,
+  return { profile, consent, preview, verify, gatewayEvent, callTool, enqueueReminder, enqueueScheduledReminder, eligible, callingTime, tick,
     adminStatus: id => { const item = repo.find(id); return item?.kind === 'test' ? repo.publicCall(item) : null; } };
 }
 

@@ -135,22 +135,37 @@ function whatsappRepository(db, config, clock) {
         !Number.isSafeInteger(dueAt) || dueAt < clock()) throw new Error('Invalid reminder definition');
     return db.transaction(() => {
       const item = db.get('SELECT * FROM appointments WHERE id=?', bookingId);
-      if (!item || (kind === 'followup' ? item.status !== 'completed' : item.status !== 'scheduled' || dueAt >= item.starts_at + 1800000)) {
+      if (!item || item.status !== 'scheduled' || (kind === 'followup' && !item.follow_up_from) || dueAt >= item.starts_at + 1800000) {
         throw new Error('Appointment is not eligible for this reminder');
       }
       const key = 'reminder:' + bookingId + ':' + kind + ':' + idempotencyKey;
       db.run(`INSERT INTO whatsapp_events(event_key,kind,appointment_id,patient_id,slot_id,created_at,due_at,expires_at,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING`, key, kind, bookingId, item.patient_id, item.slot_id,
-      clock(), dueAt, kind === 'followup' ? dueAt + day : Math.min(dueAt + hour, item.starts_at + 1800000), clock());
+      clock(), dueAt, Math.min(dueAt + hour, item.starts_at + 1800000), clock());
       return db.get('SELECT id FROM whatsapp_events WHERE event_key=?', key).id;
     });
+  }
+
+  function enqueueScheduledReminder({ kind, bookingId, dueAt, expiresAt, idempotencyKey }) {
+    const item = db.get("SELECT * FROM appointments WHERE id=? AND status='scheduled'", bookingId);
+    const target = item && verifiedDestination(item.patient_id);
+    const now = clock();
+    if (!item || !target || !reminders.has(kind) || (kind === 'followup' && !item.follow_up_from) ||
+        typeof idempotencyKey !== 'string' || !/^p8:[a-zA-Z0-9:_-]{1,120}$/.test(idempotencyKey) ||
+        !Number.isSafeInteger(dueAt) || !Number.isSafeInteger(expiresAt) || expiresAt <= Math.max(dueAt, now) ||
+        expiresAt >= item.starts_at) throw new Error('Invalid scheduled WhatsApp reminder');
+    const key = 'reminder:' + bookingId + ':' + kind + ':' + idempotencyKey;
+    db.run(`INSERT INTO whatsapp_events(event_key,kind,appointment_id,patient_id,slot_id,created_at,due_at,expires_at,updated_at,
+      destination_hash,verified_generation) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING`,
+    key, kind, bookingId, item.patient_id, item.slot_id, now, dueAt, expiresAt, now, target.hash, target.verifiedAt);
+    return db.get('SELECT id FROM whatsapp_events WHERE event_key=?', key).id;
   }
 
   function isCurrent(item, appointment) {
     if (item.slot_id !== appointment?.slotId || item.patient_id !== appointment.patientId) return false;
     if (item.kind === 'summary') return appointment.status === 'completed' && Boolean(db.get(
       'SELECT 1 FROM approved_summaries WHERE consultation_id=? AND expires_at>?', item.consultation_id, clock()));
-    if (item.kind === 'followup') return appointment.status === 'completed';
+    if (item.kind === 'followup') return Boolean(appointment.followUpFor) && appointment.status === 'scheduled' && appointment.startsAt > clock();
     if (item.kind === 'cancelled') return appointment.status === 'cancelled';
     return appointment.status === 'scheduled' && appointment.endsAt > clock();
   }
@@ -269,7 +284,7 @@ function whatsappRepository(db, config, clock) {
   }
 
   const matchesDestination = (phone, expected) => Boolean(config.key && phonePattern.test(phone) && destination(phone) === expected);
-  return { verifiedDestination, matchesDestination, contact, destination, eligible, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent,
+  return { verifiedDestination, matchesDestination, contact, destination, eligible, enqueueScheduledReminder, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent,
     event, update, startAttempt, finishAttempt, accepted, receipt, button, maintenance };
 }
 

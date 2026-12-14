@@ -14,7 +14,7 @@ function signed(bytes, signature, secret) {
     timingSafeEqual(createHmac('sha256', secret).update(bytes).digest(), Buffer.from(signature, 'hex'));
 }
 
-function createWhatsApp({ db, appointments, config, transport, clock, logger }) {
+function createWhatsApp({ db, appointments, config, transport, clock, logger, scheduling }) {
   const repo = whatsappRepository(db, config, clock);
   const vobiz = createVobiz(config, transport);
   let registry = null;
@@ -107,12 +107,19 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger }) 
   function candidate(id) {
     const item = repo.event(id);
     if (item?.state !== 'queued' || item.due_at > clock() || item.expires_at <= clock()) return null;
+    const scheduled = scheduling?.delivery('whatsapp', item.id);
+    if (scheduled && !scheduled.allowed) {
+      if (!scheduled.defer) repo.update(id, 'superseded', scheduled.reason);
+      return null;
+    }
     const appointment = appointments.find(item.appointment_id);
     if (!repo.isCurrent(item, appointment)) {
       repo.update(id, 'superseded', 'appointment_changed');
       return null;
     }
-    if (!repo.eligible(repo.contact(item.patient_id), item)) {
+    const contact = repo.contact(item.patient_id);
+    if (!repo.eligible(contact, item) || (item.verified_generation !== null &&
+        (contact.verified_at !== item.verified_generation || contact.phone_hash !== item.destination_hash))) {
       repo.update(id, 'skipped', 'no_consent');
       return null;
     }
@@ -157,8 +164,10 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger }) 
         maintained = clock();
       }
       if (!config.enabled || providerPause > clock()) return;
-      const queue = db.all("SELECT id FROM whatsapp_events WHERE state='queued' AND due_at<=? AND expires_at>? ORDER BY due_at,id LIMIT 15",
-        clock(), clock());
+      const allowScheduled = !scheduling || scheduling.liveDispatch();
+      const queue = db.all(`SELECT e.id FROM whatsapp_events e WHERE e.state='queued' AND e.due_at<=? AND e.expires_at>?
+        AND (?=1 OR NOT EXISTS (SELECT 1 FROM reminder_jobs j WHERE j.whatsapp_id=e.id)) ORDER BY e.due_at,e.id LIMIT 15`,
+        clock(), clock(), Number(allowScheduled));
       for (const { id } of queue) {
         const selection = db.transaction(() => candidate(id));
         if (!selection) continue;

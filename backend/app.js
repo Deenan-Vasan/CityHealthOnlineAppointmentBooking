@@ -22,11 +22,14 @@ const { createWhatsApp } = require('./services/whatsapp');
 const { whatsappRoutes } = require('./routes/whatsapp');
 const { createOutboundVoice } = require('./services/outbound-voice');
 const { outboundVoiceRoutes } = require('./routes/outbound-voice');
+const { reminderRepository } = require('./db/reminders');
+const { createReminders } = require('./services/reminders');
+const { reminderRoutes } = require('./routes/reminders');
 
 const root = path.resolve(__dirname, '..');
 const assets = [
   'index.html', 'css/styles.css', 'css/booking.css', 'css/portal.css', 'css/consultation.css', 'css/clinical.css', 'assets/cityhealth-consultation.jpg',
-  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation-rtc.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js', 'js/scribe-live.js', 'js/clinical.js', 'js/whatsapp.js', 'js/outbound-voice.js',
+  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation-rtc.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js', 'js/scribe-live.js', 'js/clinical.js', 'js/whatsapp.js', 'js/outbound-voice.js', 'js/reminder-schedule.js',
 ];
 
 function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappTransport, outboundTransport, logger = console, clock = Date.now,
@@ -44,11 +47,15 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
   const draft = config.scribe.enabled ? createNoteProvider(config.scribe, clinicalTransport) : null;
   const scribe = createScribe({ db, appointments, consultations, config: config.scribe, stt, draft, clock, logger });
   app.locals.scribe = scribe;
-  const whatsapp = createWhatsApp({ db, appointments, config: config.whatsapp, transport: whatsappTransport, clock, logger });
+  const scheduling = reminderRepository(db, clock, config.reminders);
+  const whatsapp = createWhatsApp({ db, appointments, config: config.whatsapp, transport: whatsappTransport, clock, logger, scheduling });
   app.locals.whatsapp = whatsapp;
   const outbound = createOutboundVoice({ db, appointments, contacts: whatsapp.repo, rtc, agora: config.agora,
-    config: config.outboundVoice, transport: outboundTransport, clock, logger });
+    config: config.outboundVoice, transport: outboundTransport, clock, logger, scheduling });
   app.locals.outboundVoice = outbound;
+  const reminders = createReminders({ db, repo: scheduling, clock, config: config.reminders, whatsapp, voice: outbound,
+    whatsappConfig: config.whatsapp, voiceConfig: config.outboundVoice });
+  app.locals.reminders = reminders;
   const auth = createAuth({ ...config, accounts, clock, onRevoke: session => {
     consultations.revokeSession(session);
     if (stt) Promise.resolve().then(() => scribe.tick()).catch(() => logger.warn('CityHealth scribe reconciliation will be retried.'));
@@ -113,7 +120,7 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
     parser(req, res, next);
   });
   api.use(auth.read);
-  api.use(whatsappRoutes(whatsapp, config.whatsapp), outboundVoiceRoutes(outbound));
+  api.use(whatsappRoutes(whatsapp, config.whatsapp), outboundVoiceRoutes(outbound), reminderRoutes(reminders));
   api.use('/auth', authRoutes(auth, agent.stopRoom));
   api.use(accountRoutes({ accounts, auth }), appointmentRoutes({ appointments, consultations, scribe, clock }), clinicalRoutes(scribe));
   api.use(clinicRoutes({ accounts, appointments, clock }), voiceRoutes({
@@ -130,7 +137,7 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
     if (!['patient', 'doctor'].includes(req.session.user.role)) return res.redirect('/?dashboard=restricted');
     res.sendFile('index.html', { root, dotfiles: 'deny' });
   });
-  app.get('/admin/voice-reminders', auth.read, (req, res) => {
+  app.get(['/admin/voice-reminders','/admin/reminders'], auth.read, (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     if (!req.session) return res.redirect('/?signin=1');
     if (req.session.user.role !== 'administrator') return res.redirect('/?dashboard=restricted');

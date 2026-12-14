@@ -61,6 +61,7 @@
     user = null;
     window.CityHealthWhatsApp?.show(false);
     window.CityHealthReminder?.show(false);
+    window.CityHealthSchedule?.show(false);
     viewedId = null;
     upcoming.replaceChildren();
     today.replaceChildren();
@@ -176,7 +177,7 @@
   function addFacts(item, history) {
     const entries = [
       ['Booking ID', item.id], ['Doctor', item.doctorName], ['Specialty', item.specialty],
-      ['Type', 'Online consultation'], ['Scheduled', time.format(item.startsAt)], ['Time zone', time.displayZone()],
+      ['Type', item.followUpFor ? 'Follow-up consultation' : 'Online consultation'], ['Scheduled', time.format(item.startsAt)], ['Time zone', time.displayZone()],
       ['Status', appointmentStatus(item)],
     ];
     if (user.role === 'doctor') entries.splice(2, 0, ['Patient', item.patientName]);
@@ -192,6 +193,13 @@
 
   function detailControls(item) {
     const controls = [];
+    if (user.role === 'patient' && item.status === 'completed' &&
+        !records.some(booking => booking.followUpFor === item.id && booking.status === 'scheduled')) {
+      controls.push(button('Book follow-up', () => {
+        details.close();
+        window.CityHealthAppointments.open({ followUpFor: item.id, doctorId: item.doctorId });
+      }));
+    }
     if (item.consultation?.canJoin) controls.push(button('Join consultation', () => join(item.id), true));
     if (item.status === 'scheduled' && item.startsAt > Date.now() && item.consultation?.status !== 'in_progress') {
       if (user.role === 'patient') controls.push(button('Reschedule', () => {
@@ -261,6 +269,7 @@
       const doctorView = user.role === 'doctor';
       window.CityHealthWhatsApp?.show(!doctorView);
       window.CityHealthReminder?.show(!doctorView);
+      window.CityHealthSchedule?.show(!doctorView);
       byId('dashboardRole').textContent = doctorView ? 'Doctor dashboard' : 'Patient dashboard';
       byId('dashboardTitle').textContent = 'Welcome, ' + user.displayName;
       byId('dashboardSubtitle').textContent = doctorView ? 'Review your assigned schedule and consultations.' :

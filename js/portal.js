@@ -11,7 +11,7 @@
   const date = document.getElementById('directoryDate');
   const slotStatus = document.getElementById('directorySlotStatus');
   const isDashboard = window.location.pathname === '/dashboard';
-  const isVoiceAdmin = window.location.pathname === '/admin/voice-reminders';
+  const isVoiceAdmin = ['/admin/voice-reminders','/admin/reminders'].includes(window.location.pathname);
   let directoryRevision = 0;
   let slotRevision = 0;
   let chosenDoctor;
@@ -29,7 +29,7 @@
       try {
         const user = await auth.ensureUser();
         if (user?.role === 'patient' || user?.role === 'doctor') window.location.assign('/dashboard');
-        else if (user?.role === 'administrator' && !isVoiceAdmin) window.location.assign('/admin/voice-reminders');
+        else if (user?.role === 'administrator' && !isVoiceAdmin) window.location.assign('/admin/reminders');
       } catch {
         document.getElementById('cityhealthAccountStatus').textContent = 'Account service unavailable. Try again.';
       }
@@ -37,7 +37,7 @@
     function accountLabel(user) {
       const role = user?.role;
       document.getElementById('appointmentsButton').textContent = role === 'patient' ? 'Patient dashboard' :
-        role === 'doctor' ? 'Doctor dashboard' : role === 'administrator' ? 'Reminder tests' : 'Appointments';
+        role === 'doctor' ? 'Doctor dashboard' : role === 'administrator' ? 'Reminder scheduler' : 'Appointments';
     }
     window.addEventListener('cityhealth-session', event => accountLabel(event.detail));
     accountLabel(auth.displayedUser());
@@ -144,7 +144,7 @@
     window.history.replaceState(null, '', '/');
     auth.ensureUser().then(user => {
       if (user?.role === 'patient' || user?.role === 'doctor') window.location.assign('/dashboard');
-      else if (user?.role === 'administrator') window.location.assign('/admin/voice-reminders');
+      else if (user?.role === 'administrator') window.location.assign('/admin/reminders');
     }).catch(() => { document.getElementById('cityhealthAccountStatus').textContent = 'Sign-in is temporarily unavailable.'; });
   }
   if (!isDashboard && !isVoiceAdmin) {
