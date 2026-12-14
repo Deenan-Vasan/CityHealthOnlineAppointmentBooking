@@ -28,3 +28,11 @@ yarn-error.log*
 # Build output (if applicable)
 dist/
 build/
+# Local database and SQLite journals
+/data/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
