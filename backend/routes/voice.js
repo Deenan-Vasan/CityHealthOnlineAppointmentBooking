@@ -1,0 +1,92 @@
+'use strict';
+
+const { Router } = require('express');
+const { HttpError, asyncRoute, requireRole, validateBody, rateLimit } = require('../middleware/security');
+
+function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
+  const router = Router();
+  const patient = requireRole('patient');
+  const voiceLimit = rateLimit(30, 60 * 1000, req => req.session.user.id);
+  const roomIdPattern = /^[a-f0-9]{32}$/;
+  const flows = ['widget', 'booking'];
+
+  function getRoom(session, id, allowClosed = false) {
+    if (typeof id !== 'string' || !roomIdPattern.test(id)) throw new HttpError(400, 'Invalid voice session.');
+    const room = session.rooms.get(id);
+    if (!room || room.expiresAt <= clock() || (room.closed && !allowClosed)) {
+      throw new HttpError(404, 'Voice session not found.');
+    }
+    return room;
+  }
+
+  router.post('/token', patient, voiceLimit, (req, res) => {
+    const { flow, roomId } = validateBody(req, ['flow', 'roomId']);
+    if (!voiceEnabled) throw new HttpError(503, 'Live voice is unavailable.');
+    if ((flow === undefined) === (roomId === undefined)) throw new HttpError(400, 'Invalid voice session request.');
+    let room;
+    if (roomId !== undefined) {
+      room = getRoom(req.session, roomId);
+    } else {
+      if (!flows.includes(flow)) throw new HttpError(400, 'Unknown voice flow.');
+      for (const [id, current] of req.session.rooms) {
+        if (current.expiresAt <= clock()) req.session.rooms.delete(id);
+        else if (current.flow === flow) throw new HttpError(409, 'This voice session is already open.');
+      }
+      room = rtc.reserveRoom(req.session, flow);
+    }
+    const token = rtc.sign(room, 'patient');
+    req.session.rooms.set(room.id, room);
+    res.json({
+      token, appId, roomId: room.id, channel: room.channel, uid: room.participantUid,
+      agentUid: room.agentUid, avatarUid: room.avatarUid,
+    });
+  });
+
+  router.post('/agent/start', patient, voiceLimit, asyncRoute(async (req, res) => {
+    const { roomId, timeZone = 'UTC' } = validateBody(req, ['roomId', 'timeZone']);
+    const room = getRoom(req.session, roomId);
+    if (typeof timeZone !== 'string' || !/^[a-zA-Z0-9_+/-]{1,64}$/.test(timeZone)) {
+      throw new HttpError(400, 'Invalid time zone.');
+    }
+    try {
+      room.timeZone = new Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone;
+    } catch {
+      throw new HttpError(400, 'Invalid time zone.');
+    }
+    if (room.agentId || room.starting) throw new HttpError(409, 'This voice session already has an agent.');
+    room.starting = true;
+    try {
+      room.agentId = await agent.start(room);
+      if (room.closed || req.session.revoked || room.expiresAt <= clock()) {
+        await agent.stopRoom(room);
+        throw new HttpError(409, 'This voice session has ended.');
+      }
+      res.status(201).json({ agent_id: room.agentId });
+    } finally {
+      room.starting = false;
+      if (room.closed && (!room.agentId || room.stopRequest)) req.session.rooms.delete(room.id);
+    }
+  }));
+
+  router.post('/agent/stop', patient, voiceLimit, asyncRoute(async (req, res) => {
+    const { roomId } = validateBody(req, ['roomId']);
+    const room = getRoom(req.session, roomId, true);
+    await agent.stopRoom(room);
+    if (!room.starting) req.session.rooms.delete(room.id);
+    res.json({ success: true });
+  }));
+
+  function ownedAgent(req) {
+    const room = [...req.session.rooms.values()].find(candidate => candidate.agentId === req.params.agentId);
+    if (!room) throw new HttpError(404, 'Voice session not found.');
+    return getRoom(req.session, room.id);
+  }
+  router.get('/agent/status/:agentId', patient, voiceLimit, asyncRoute(async (req, res) =>
+    res.json(await agent.status(ownedAgent(req)))));
+  router.get('/agent/turns/:agentId', patient, voiceLimit, asyncRoute(async (req, res) =>
+    res.json(await agent.turns(ownedAgent(req)))));
+
+  return router;
+}
+
+module.exports = { voiceRoutes };

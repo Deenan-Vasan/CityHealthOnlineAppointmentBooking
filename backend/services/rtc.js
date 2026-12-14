@@ -1,0 +1,54 @@
+'use strict';
+
+const { randomBytes, randomInt } = require('node:crypto');
+const { RtcTokenBuilder, RtcRole } = require('agora-token');
+const { HttpError } = require('../middleware/security');
+
+function canAccessAppointment(user, appointment) {
+  return typeof user?.id === 'string' && user.id.length > 0 && appointment?.status === 'scheduled' &&
+    ((user?.role === 'patient' && user.id === appointment.patientId) ||
+     (user?.role === 'doctor' && user.id === appointment.doctorId));
+}
+
+function createRtcService(config, clock = Date.now) {
+  function requireEnabled() {
+    if (!config.rtcEnabled) throw new HttpError(503, 'Live voice is unavailable.');
+  }
+
+  function reserveRoom(session, flow) {
+    requireEnabled();
+    const occupied = new Set([config.avatarUid]);
+    const uid = () => {
+      let value;
+      do { value = randomInt(1, 0xffffffff + 1); } while (occupied.has(value));
+      occupied.add(value);
+      return value;
+    };
+    return {
+      id: randomBytes(16).toString('hex'),
+      channel: 'cityhealth-' + randomBytes(16).toString('hex'),
+      participantUid: uid(), agentUid: uid(), avatarUid: config.avatarUid, flow,
+      expiresAt: Math.min(session.expiresAt, clock() + 60 * 60 * 1000),
+    };
+  }
+
+  function sign(room, participant) {
+    requireEnabled();
+    const uid = {
+      patient: room.participantUid, doctor: room.doctorUid,
+      agent: room.agentUid, avatar: room.avatarUid,
+    }[participant];
+    const service = participant === 'agent' || participant === 'avatar';
+    const seconds = Math.min(service ? 3600 : 600, Math.floor((room.expiresAt - clock()) / 1000));
+    if (!Number.isInteger(uid) || uid < 1 || uid > 0xffffffff || seconds < 1 ||
+        !/^[a-zA-Z0-9_-]{1,64}$/.test(room.channel)) {
+      throw new HttpError(403, 'RTC access is unavailable.');
+    }
+    return RtcTokenBuilder.buildTokenWithUid(config.appId, config.certificate, room.channel, uid,
+      RtcRole.PUBLISHER, seconds, seconds);
+  }
+
+  return { reserveRoom, sign };
+}
+
+module.exports = { createRtcService, canAccessAppointment };

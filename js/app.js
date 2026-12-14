@@ -194,10 +194,8 @@ function initAgoraAgent() {
 
   /* Error → fall back to demo mode */
   window.cityHealthAgent.on('error', ({ message }) => {
-    console.error('[CityHealth] Agora error:', message);
     showConnectionBanner('⚠ ' + message);
     setWidgetState('idle');
-    window.cityHealthAgent = null; // switch to demo mode
   });
 
   /* Network quality warning */
@@ -265,12 +263,16 @@ async function openWidget() {
   document.getElementById('agentTranscript').textContent = AGENT_LINES[activeTab][0];
   document.getElementById('userTranscript').textContent  = USER_LINES[activeTab];
 
-  /* Live mode — start RTC session */
-  if (typeof CITYHEALTH_CONFIG !== 'undefined' &&
-      CITYHEALTH_CONFIG.LIVE_AGENT && window.cityHealthAgent) {
-    setWidgetState('connecting');
-    window.cityHealthAgent.start(); // async — events update state
+  await CITYHEALTH_CONFIG._configReady;
+  if (!isWidgetOpen) return;
+  const patient = CITYHEALTH_CONFIG.LIVE_AGENT ? await window.CityHealthAuth.patient() : null;
+  if (!isWidgetOpen) return;
+  if (patient) {
+    if (!window.cityHealthAgent) initAgoraAgent();
+    if (window.cityHealthAgent) await window.cityHealthAgent.start('widget');
+    else setWidgetState('speaking');
   } else {
+    if (CITYHEALTH_CONFIG.LIVE_AGENT) showConnectionBanner('Live voice requires a patient account. Demo mode is available.', 'warn');
     setWidgetState('speaking');
   }
 }
@@ -279,8 +281,8 @@ async function closeWidget() {
   isWidgetOpen = false;
   widgetCard.classList.remove('is-open');
 
-  if (window.cityHealthAgent && window.cityHealthAgent.isConnected) {
-    window.cityHealthAgent.stop();
+  if (window.cityHealthAgent) {
+    await window.cityHealthAgent.stop();
   } else {
     setWidgetState('idle');
   }
@@ -307,8 +309,8 @@ function switchTab(tab) {
    ============================================================ */
 function onConfirm() {
   document.getElementById('agentTranscript').textContent =
-    '"Your appointment with Dr. Anil Kumar at 10:30 AM has been confirmed. ' +
-    'You will receive an SMS reminder 24 hours before. Is there anything else I can help you with?"';
+    '"You selected Dr. Anil Kumar at 10:30 AM. ' +
+    'This demo does not reserve a slot."';
   setWidgetState('listening');
 
   const badge = document.querySelector('.rc-rating');
@@ -316,7 +318,7 @@ function onConfirm() {
 
   const confirmBtn = document.getElementById('confirmBtn');
   if (confirmBtn) {
-    confirmBtn.textContent      = '✓ Booked!';
+    confirmBtn.textContent      = '✓ Selected';
     confirmBtn.style.background = '#3B6D11';
     confirmBtn.disabled         = true;
   }

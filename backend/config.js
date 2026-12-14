@@ -1,0 +1,76 @@
+'use strict';
+
+const roles = ['patient', 'doctor', 'administrator'];
+const accountId = /^[a-zA-Z0-9_-]{1,64}$/;
+const passwordHash = /^[a-f0-9]{32}:[a-f0-9]{64}$/;
+const uidPattern = /^[1-9]\d{0,9}$/;
+
+function loadAccounts(source) {
+  if (!source) return new Map();
+  const entries = JSON.parse(source);
+  if (!Array.isArray(entries)) throw new Error('Invalid account configuration');
+  const accounts = new Map();
+  const ids = new Set();
+  for (const entry of entries) {
+    const { id, username, role, password, displayName } = entry;
+    if (typeof id !== 'string' || !accountId.test(id) || ids.has(id) ||
+        typeof username !== 'string' || !accountId.test(username) || accounts.has(username.toLowerCase()) ||
+        !roles.includes(role) || typeof password !== 'string' || !passwordHash.test(password) ||
+        typeof displayName !== 'string' || !displayName.trim() || displayName.length > 80 ||
+        /[\u0000-\u001f\u007f]/.test(displayName)) {
+      throw new Error('Invalid account configuration');
+    }
+    ids.add(id);
+    accounts.set(username.toLowerCase(), { id, role, password, displayName: displayName.trim() });
+  }
+  return accounts;
+}
+
+function loadConfig(env) {
+  const port = Number(env.PORT || 3000);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
+  const production = env.NODE_ENV === 'production';
+  const secureCookie = production || env.SESSION_COOKIE_SECURE === 'true';
+  if (production && !env.ALLOWED_ORIGINS) throw new Error('Set production origins');
+  const origins = (env.ALLOWED_ORIGINS || 'http://localhost:' + port + ',http://127.0.0.1:' + port)
+    .split(',').map(value => value.trim());
+  for (const origin of origins) {
+    const url = new URL(origin);
+    if (url.origin !== origin || !['http:', 'https:'].includes(url.protocol) ||
+        (secureCookie && url.protocol !== 'https:')) {
+      throw new Error('Invalid allowed origin');
+    }
+  }
+
+  const base = env.AGORA_API_BASE || 'https://api.agora.io';
+  if (!['https://api.agora.io', 'https://api.sd-rtn.com'].includes(base)) throw new Error('Invalid Agora API origin');
+  const avatarUid = env.ANAM_AVATAR_RTC_UID || '987654321';
+  if (!uidPattern.test(avatarUid) || Number(avatarUid) > 0xffffffff) throw new Error('Invalid avatar UID');
+
+  const agora = {
+    appId: env.AGORA_APP_ID,
+    certificate: env.AGORA_APP_CERTIFICATE,
+    customerId: env.AGORA_CUSTOMER_ID,
+    customerSecret: env.AGORA_CUSTOMER_SECRET,
+    openAiKey: env.OPENAI_API_KEY,
+    murfKey: env.MURF_API_KEY,
+    murfVoice: env.MURF_VOICE_ID,
+    anamKey: env.ANAM_API_KEY,
+    avatarId: env.ANAM_AVATAR_ID,
+    avatarUid: Number(avatarUid),
+    base,
+  };
+  const configured = value => typeof value === 'string' && value.trim() && !/^YOUR_/i.test(value);
+  agora.rtcEnabled = /^[a-f0-9]{32}$/i.test(agora.appId || '') &&
+    /^[a-f0-9]{32}$/i.test(agora.certificate || '');
+  agora.enabled = agora.rtcEnabled && [agora.customerId, agora.customerSecret, agora.openAiKey, agora.murfKey, agora.murfVoice,
+      agora.anamKey, agora.avatarId].every(configured);
+
+  const host = env.HOST || '127.0.0.1';
+  if (!secureCookie && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
+    throw new Error('Use secure cookies on non-loopback hosts');
+  }
+  return { port, host, secureCookie, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON), agora };
+}
+
+module.exports = { loadConfig, accountId };

@@ -78,24 +78,9 @@ const STEP_LABELS = [
 
 const DEMO_SCRIPT = {
   1: [
-    { who:'agent',  delay:400,   text:'Hi! I\'m HealthBook AI. To get started, please say your registered 10-digit mobile number.' },
-    { who:'listen', delay:3200 },
-    { who:'user',   delay:5200,  text:'9876543210' },
-    { who:'think',  delay:5700 },
-    { who:'action', delay:5900,  fn: () => { showVerifyingCard(); document.getElementById('s1VerifyText').textContent = 'Verifying phone number…'; } },
-    { who:'agent',  delay:7000,  text:'Got it. Now please say your Medical Record Number.' },
-    { who:'listen', delay:9000 },
-    { who:'user',   delay:11200, text:'MRN001' },
-    { who:'think',  delay:11700 },
-    { who:'action', delay:11900, fn: () => { document.getElementById('s1VerifyText').textContent = 'Confirming identity…'; } },
-    { who:'agent',  delay:12800, text:'And finally, could you please confirm your full name?' },
-    { who:'listen', delay:14800 },
-    { who:'user',   delay:16800, text:'Rahul Kumar' },
-    { who:'think',  delay:17300 },
-    { who:'action', delay:17500, fn: () => populatePatientCard({ id:'CH-2024-00847', name:'Rahul Kumar', phone:'9876543210', mrn:'MRN001', lastVisit:'12 Jan 2026', lastDoctor:'Dr. Mehta', diagnosis:'Seasonal Rhinitis', medication:'Cetirizine 10mg', visits:3 }) },
-    { who:'action', delay:17700, fn: () => showProfileCard() },
-    { who:'agent',  delay:18400, text:'Welcome back, Rahul! Identity verified. How are you feeling today?' },
-    { who:'next',   delay:21000 },
+    { who:'agent', delay:400, text:'This is a demo. You can try the booking screens without using a patient record.' },
+    { who:'action', delay:1000, fn: () => { populatePatientCard({ name:'Demo patient' }, false); showProfileCard(); } },
+    { who:'next', delay:4000 },
   ],
   2: [
     { who:'agent',  delay:400,   text:'Please describe your symptoms. Also, have you noticed any changes in your daily routine? Any specific food that may have caused this?' },
@@ -142,23 +127,9 @@ let flowRunning        = false;
 let stepTimers         = [];
 let waveIntervals      = {};
 let bookingAgent       = null;
-let liveTurnCount      = 0;
-let agentSpeakCount    = 0;  // global (for logging)
-let stepSpeakCount     = 0;  // resets each time we advance to a new step
 let stepLocked         = false;
 let listeningStartTime = 0;
 const MIN_USER_LISTEN_MS = 1800;
-
-/*
- * How many user-response turns (agent speaks after user) are needed
- * before advancing from each step:
- *
- *   Step 1 (Verify): phone exchange + MRN exchange + name + final "verified" = 3
- *   Step 2 (Symptoms): symptom description + optional follow-up = 2
- *   Step 3 (Doctors): confirmation = 2
- *   Step 4 (Schedule): slot selection = 2
- */
-const STEP_ADVANCE_AT = { 1:3, 2:2, 3:2, 4:2 };
 
 /* ============================================================
    Waveform
@@ -328,13 +299,6 @@ function showSymptomTags(symptoms, userText = lastUserText) {
   updatePatientCardSymptoms(mention.displayText);
 }
 
-function showVerifyingCard() {
-  const v = document.getElementById('s1VerifyingCard');   // now on screen 1
-  const p = document.getElementById('s1ProfileCard');
-  if (v) v.style.display = '';
-  if (p) p.style.display = 'none';
-}
-
 function showProfileCard() {
   const v = document.getElementById('s1VerifyingCard');
   const p = document.getElementById('s1ProfileCard');
@@ -349,7 +313,6 @@ function highlightSlot(time) {
     const now = new Date();
     const nowMinutes = (now.getHours() * 60) + now.getMinutes();
     if (slotMinutes !== null && slotMinutes <= nowMinutes) {
-      console.warn('[BookingFlow] Ignoring past same-day slot from agent transcript:', normalizedTime);
       return;
     }
   }
@@ -426,8 +389,8 @@ function runDbAnimation() {
     // In live mode the AI agent already spoke the real confirmation — do NOT
     // overwrite the transcript with hardcoded demo text.  Only set the fallback
     // bubble in demo mode (or as a last-resort fallback using real booking data).
-    if (!isLiveMode()) {
-      setAgentText(5, 'All done! Your appointment with Dr. Anil Kumar is confirmed for tomorrow at 10:30 AM. You\'ll receive reminders 24 hours, 2 hours, and 30 minutes before your appointment. Is there anything else I can help you with?');
+    if (!bookingAgent?.isConnected) {
+      setAgentText(5, 'Demo selection: Dr. Anil Kumar tomorrow at 10:30 AM.');
     } else {
       // Build the fallback bubble from actual confirmed booking data so it is
       // accurate if the live transcript hasn't populated the bubble yet.
@@ -435,7 +398,7 @@ function runDbAnimation() {
       const liveDate = confirmedDateTime.date || 'your appointment date';
       const liveTime = confirmedDateTime.time || 'your appointment time';
       const liveFee  = confirmedDoctor.fee ? (' Fee is ' + confirmedDoctor.fee + ', payable at the clinic.') : '';
-      setAgentText(5, 'All done! Your appointment with ' + liveDoc + ' is confirmed for ' + liveDate + ' at ' + liveTime + '.' + liveFee + ' You\'ll receive reminders 24 hours, 2 hours, and 30 minutes before your appointment. Is there anything else I can help you with?');
+      setAgentText(5, 'You selected ' + liveDoc + ' for ' + liveDate + ' at ' + liveTime + '.' + liveFee + ' No appointment has been reserved.');
     }
     const row = document.getElementById('s5UserRow');
     if (row) row.style.visibility = 'visible';
@@ -497,13 +460,8 @@ async function startBookingAgent() {
   if (!isLiveMode()) return false;
 
   // Create a fresh agent instance specifically for the booking flow
-  const cfg = Object.assign({}, CITYHEALTH_CONFIG, {
-    AGENT_SYSTEM_PROMPT: CITYHEALTH_CONFIG.BOOKING_SYSTEM_PROMPT,
-    AGENT_GREETING:      CITYHEALTH_CONFIG.BOOKING_GREETING,
-  });
-
-  bookingAgent = new CityHealthAgora(cfg);
-  liveTurnCount = 0;
+  const agent = new CityHealthAgora(CITYHEALTH_CONFIG);
+  bookingAgent = agent;
 
   /* ── State → pill + fallback bubble text
      Debounced: UI only updates if state hasn't changed in 350ms.
@@ -545,7 +503,6 @@ async function startBookingAgent() {
   ────────────────────────────────────────────────────────── */
   bookingAgent.on('ui-signal', (signal) => {
     if (!flowRunning) return;
-    console.log('[BookingFlow] ui-signal:', signal);
     handleUISignal(signal);
   });
 
@@ -569,7 +526,6 @@ async function startBookingAgent() {
     setUserText(currentStep, text, { log: !!final });
     if (!final) setScreenState(currentStep, 'thinking');
     if (final) {
-      if (currentStep === 1) updatePatientDraftFromTranscript(text);
       onUserTurnComplete(text);
     }
   });
@@ -580,40 +536,17 @@ async function startBookingAgent() {
   });
 
   bookingAgent.on('error', ({ message }) => {
-    console.error('[BookingFlow] Agora error:', message);
-    // Only fall back to demo for fatal connection errors, not audio/subscribe issues
-    const isFatal = message.includes('AGORA_APP_ID') ||
-                    message.includes('Failed to connect') ||
-                    message.includes('Connection lost');
-    if (!isFatal) {
-      showBookingBanner('⚠ ' + message, 'warn');
-      return; // keep session alive
-    }
-    showBookingBanner('⚠ ' + message + ' — switching to demo mode');
-    bookingAgent = null;
-    // Fall back to demo
-    clearAllTimers();
-    liveTurnCount = 0;
-    goToStep(1);
-    runDemoStep(1);
+    if (flowRunning) showBookingBanner(message);
   });
 
-  /* ── Start the session ── */
-  setScreenState(1, 'connecting');
-  await bookingAgent.start({
-    channelName:  CITYHEALTH_CONFIG.CHANNEL_PREFIX + 'booking-' + Date.now(),
-    systemPrompt: CITYHEALTH_CONFIG.BOOKING_SYSTEM_PROMPT,
-    greeting:     CITYHEALTH_CONFIG.BOOKING_GREETING,
-  });
-
-  return true;
+  setScreenState(2, 'connecting');
+  return agent.start('booking');
 }
 
 async function stopBookingAgent() {
-  if (bookingAgent) {
-    await bookingAgent.stop().catch(() => {});
-    bookingAgent = null;
-  }
+  const agent = bookingAgent;
+  bookingAgent = null;
+  if (agent) await agent.stop().catch(() => {});
 }
 
 /* ============================================================
@@ -631,8 +564,6 @@ const DOCTOR_ROSTER = {
 let lastUserText       = '';
 let symptomMentionText = ''; // first Step 2 complaint from patient; keep stable across follow-up answers
 let lastAgentTranscript = ''; // last agent text, re-checked after step transitions
-let patientDraft = { phone:'', mrn:'', name:'' };
-let patientCardPopulated = false;
 // stepLocked declared in state block above
 
 /* ── Advance screens based on agent speaking turn count ──────
@@ -651,54 +582,23 @@ function handleUISignal(signal) {
 
   switch (action) {
 
-    case 'phone_received':
-      if (signal.phone || signal.value) patientDraft.phone = String(signal.phone || signal.value);
-      showVerifyingCard();
-      if (document.getElementById('s1VerifyText'))
-        document.getElementById('s1VerifyText').textContent = 'Phone number received…';
-      break;
-
-    case 'mrn_received':
-      if (signal.mrn || signal.value) patientDraft.mrn = String(signal.mrn || signal.value).toUpperCase();
-      if (document.getElementById('s1VerifyText'))
-        document.getElementById('s1VerifyText').textContent = 'MRN received — confirming name…';
-      break;
-
-    case 'identity_verified':
-      if (signal.name) patientDraft.name = String(signal.name).trim();
-      populatePatientCardFromConversation(signal.name);
-      showVerifyingCard();
-      after(800, () => showProfileCard());
-      after(1800, () => {
-        // Reset lastUserText so step 2→3 guard requires SYMPTOMS, not the name just spoken
-        lastUserText = '';
-        symptomMentionText = '';
-        goToStep(2);
-        setScreenState(2, 'listening');
-        startWave('s2Wave', false);
-      });
-      break;
-
     case 'symptoms_collected':
       showSymptomTags(signal.symptoms, symptomMentionText || lastUserText);
       break;
 
     case 'advance_step': {
       const target = Number(signal.step);
-      // Step 1→2 MUST use identity_verified, not advance_step
+      // Live identity and the initial screen come from the authenticated account
       if (target === 2) {
-        console.warn('[BookingFlow] advance_step step=2 blocked — use identity_verified');
         break;
       }
       // Step 2→3 requires user to have described symptoms first
       if (target === 3 && currentStep === 2 && !lastUserText.trim()) {
-        console.warn('[BookingFlow] advance_step step=3 blocked — no symptoms collected yet');
         break;
       }
       // Allow refresh on step 3 (department change) without strict one-step rule
       const isRefresh = target === 3 && currentStep === 3;
       if (!isRefresh && (!target || target !== currentStep + 1 || target > 5)) {
-        console.warn('[BookingFlow] advance_step blocked — current:', currentStep, 'target:', target);
         break;
       }
       after(600, async () => {
@@ -815,7 +715,6 @@ function handleUISignal(signal) {
       break;
 
     default:
-      console.warn('[BookingFlow] unknown ui-signal action:', action);
   }
 }
 
@@ -830,63 +729,17 @@ function unlockAndRetry() {
   }
 }
 
-/* advanceByAgentTurn — kept as DEMO fallback only (not used in live mode) */
-function advanceByAgentTurn() {
-  /* Uses stepSpeakCount (resets each step) so multi-exchange steps
-     like Verify (3 sub-exchanges) don't trigger premature advances. */
-  const threshold = STEP_ADVANCE_AT[currentStep];
-  if (!threshold || stepSpeakCount < threshold) return;
-
-  stepLocked = true;
-
-  if (currentStep === 1) {
-    after(1200, () => {
-      stepSpeakCount = 0;
-      goToStep(2); setScreenState(2,'listening'); startWave('s2Wave', false);
-      unlockAndRetry();
-    });
-
-  } else if (currentStep === 2) {
-    showSymptomTags(null, symptomMentionText || lastUserText);
-    after(800, () => {
-      populateDoctorList(detectSpecialty(symptomMentionText || lastUserText), 0);
-      stepSpeakCount = 0;
-      goToStep(3); setScreenState(3,'speaking'); startWave('s3Wave', true);
-      unlockAndRetry();
-    });
-
-  } else if (currentStep === 3) {
-    after(900, () => {
-      renderCalendar();
-      stepSpeakCount = 0;
-      goToStep(1); setScreenState(4,'speaking'); startWave('s4Wave', true);
-      unlockAndRetry();
-    });
-
-  } else if (currentStep === 4) {
-    after(1200, () => {
-      stepSpeakCount = 0;
-      goToStep(5); runDbAnimation();
-      unlockAndRetry();
-    });
-  }
-}
-
 /* ── Populate patient profile card (screen 1) ─────────────── */
-function populatePatientCard(p = {}) {
-  const safeName = (p.name || patientDraft.name || lastUserText || 'Verified patient').trim();
-  const initials = safeName.split(/\s+/).filter(Boolean).map(w => w[0]).join('').slice(0,2).toUpperCase() || 'PT';
-  const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-  set('s1PatientAv',    initials);
-  set('s1PatientName',  safeName);
-  set('s1PatientId',    p.id ? `Patient ID: ${p.id}` : (patientDraft.mrn ? `MRN: ${patientDraft.mrn}` : 'Patient verified from conversation'));
-  set('s1LastVisit',    p.lastVisit && p.lastDoctor ? `${p.lastVisit} · ${p.lastDoctor}` : '14 Mar 2026');
-  set('s1TotalVisits',  Number.isFinite(Number(p.visits)) ? `${p.visits} consultation${Number(p.visits) !== 1 ? 's' : ''}` : '5 consultations');
-  // Current symptoms should only appear after Step 2 captures symptoms.
-  // After Verify, the patient card should show only Last visit and Total visits.
-  const dx = document.getElementById('s1DiagnosisCard');
-  if (dx) dx.style.display = 'none';
-  patientCardPopulated = true;
+function populatePatientCard(patient, authenticated) {
+  const name = patient.name || 'Patient';
+  const initials = name.split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase() || 'PT';
+  document.getElementById('s1PatientAv').textContent = initials;
+  document.getElementById('s1PatientName').textContent = name;
+  document.getElementById('s1PatientId').textContent = authenticated ? 'Signed-in patient' : 'Demo account';
+  document.getElementById('s1ProfileCard').querySelector('.verified-badge').hidden = !authenticated;
+  document.getElementById('s1LastVisit').textContent = '—';
+  document.getElementById('s1TotalVisits').textContent = '—';
+  document.getElementById('s1DiagnosisCard').style.display = 'none';
 }
 
 function updatePatientCardSymptoms(symptoms) {
@@ -904,45 +757,7 @@ function updatePatientCardSymptoms(symptoms) {
   if (dx) dx.style.display = '';
 }
 
-function updatePatientDraftFromTranscript(text) {
-  const value = (text || '').replace(/["“”]/g, '').trim();
-  if (!value) return;
-  const digits = value.replace(/\D/g, '');
-  const mrn = value.match(/\bMRN[-\s]*\d+\b/i);
-  if (digits.length >= 10 && !patientDraft.phone) {
-    patientDraft.phone = digits.slice(-10);
-  } else if (mrn && !patientDraft.mrn) {
-    patientDraft.mrn = mrn[0].replace(/\s+/g, '').toUpperCase();
-  } else if (!/\d{5,}/.test(value) && value.length >= 2) {
-    patientDraft.name = value;
-  }
-}
-
-function populatePatientCardFromConversation(name) {
-  if (name) patientDraft.name = String(name).trim();
-  if (!patientCardPopulated || name) populatePatientCard({ name: patientDraft.name });
-}
-
-/* ── Verify patient via API and populate card ─────────────── */
-async function verifyPatient(phone, mrn, name) {
-  try {
-    const base = (typeof CITYHEALTH_CONFIG !== 'undefined' ? CITYHEALTH_CONFIG.SERVER_URL : '') || '';
-    const res  = await fetch(`${base}/api/patients/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone, mrn, name }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data.verified && data.patient) {
-      populatePatientCard(data.patient);
-      return data.patient;
-    }
-  } catch (e) { console.warn('[BookingFlow] patient verify error:', e.message); }
-  return null;
-}
-
-/* ── Populate multi-doctor list (screen 3) ────────────────── */
+/* Doctor recommendations and slot selection. */
 let doctorListRequestSeq = 0;
 let currentDoctorListSpecialty = '';
 let currentRecommendedDoctor = null;
@@ -1061,11 +876,10 @@ async function fetchDoctorSlots(doctorName, specialty) {
       confirmedDoctor.name = doc.name;
       confirmedDoctor.spec = sp;
       currentDoctorSlots = doc.slots;
-      console.log('[BookingFlow] slots for', doc.name, ':', doc.slots);
       if (currentStep === 4) renderCalendar(currentDoctorSlots);
       return true;
     }
-  } catch (e) { console.warn('[BookingFlow] fetchDoctorSlots error:', e.message); }
+  } catch {}
   return false;
 }
 
@@ -1356,6 +1170,7 @@ function handleAgentTranscript(agentText) {
                   /\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:[-\s]+(fifteen|quarter|thirty|half|forty[-\s]?five|twenty[-\s]?five|twenty|ten|forty|fifty))?\s*(?:AM|PM|a\.m\.|p\.m\.|in the morning|morning|afternoon|evening|night)\b/i.test(agentText);
   const hasDateCue = !!confirmedDateTime.date || /\b(today|tomorrow|sunday|monday|tuesday|wednesday|thursday|friday|saturday|jan|feb|mar|apr|may|jun|june|jul|july|aug|sep|oct|nov|dec)\b/i.test(agentText);
   const bookingAcknowledged = (
+    lower.includes('you selected') ||
     lower.includes('appointment is confirmed') ||
     (lower.includes('your appointment') && lower.includes('confirmed')) ||
     lower.includes('i\'m confirming') ||
@@ -1394,7 +1209,6 @@ function onUserTurnComplete(userText) {
     // Keep the left patient card in sync as soon as the patient states symptoms.
     updatePatientCardSymptoms(symptomMentionText);
   }
-  liveTurnCount++;
 }
 
 /* ── Day name or specific date → calendar offset from today ── */
@@ -1615,12 +1429,9 @@ function onStepMicClick(step) {
    ============================================================ */
 async function openBookingFlow() {
   const overlay = document.getElementById('bookingOverlay');
-  if (!overlay) return;
+  if (!overlay || flowRunning) return;
 
   flowRunning        = true;
-  liveTurnCount      = 0;
-  agentSpeakCount    = 0;
-  stepSpeakCount     = 0;
   stepLocked         = false;
   lastUserText       = '';
   symptomMentionText = '';
@@ -1631,11 +1442,8 @@ async function openBookingFlow() {
   try {
     if (window.cityHealthAgent && typeof window.cityHealthAgent.setMicMuted === 'function') {
       window.cityHealthAgent.setMicMuted(true);
-      console.log('[BookingFlow] Widget agent mic muted for booking session.');
     }
-  } catch (e) {
-    console.warn('[BookingFlow] Could not mute widget agent mic:', e.message);
-  }
+  } catch {}
 
   overlay.classList.add('is-open');
   overlay.setAttribute('aria-hidden', 'false');
@@ -1645,54 +1453,57 @@ async function openBookingFlow() {
   resetBookingScreens();
   goToStep(1);
 
-  if (isLiveMode()) {
-    setScreenState(1, 'speaking');
-    setAgentText(1, 'Connecting to voice agent…');
-    const started = await startBookingAgent();
-    if (!started) {
-      // Fallback to demo
-      runDemoStep(1);
-    }
-  } else {
-    runDemoStep(1);
+  await CITYHEALTH_CONFIG._configReady;
+  const patient = isLiveMode() && flowRunning ? await window.CityHealthAuth.patient() : null;
+  if (!flowRunning) return;
+  if (patient) {
+    populatePatientCard(patient, true);
+    showProfileCard();
+    goToStep(2);
+    setAgentText(2, 'Connecting to voice agent…');
+    if (await startBookingAgent() || !flowRunning) return;
+    bookingAgent = null;
+    resetBookingScreens();
+    goToStep(1);
   }
+  showBookingBanner('Demo mode. No appointment will be reserved.', 'warn');
+  runDemoStep(1);
 }
 
 async function closeBookingFlow() {
+  if (!flowRunning) return;
   flowRunning = false;
   clearAllTimers();
   stopAllWaves();
-  liveTurnCount = 0;
-
-  await stopBookingAgent();
 
   const overlay = document.getElementById('bookingOverlay');
   if (!overlay) return;
   overlay.classList.remove('is-open');
   overlay.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  resetBookingScreens();
+  await stopBookingAgent();
 
   // Restore widget agent mic now that the booking session is over.
   try {
     if (window.cityHealthAgent && typeof window.cityHealthAgent.setMicMuted === 'function') {
       window.cityHealthAgent.setMicMuted(false);
-      console.log('[BookingFlow] Widget agent mic restored after booking session.');
     }
-  } catch (e) {
-    console.warn('[BookingFlow] Could not unmute widget agent mic:', e.message);
-  }
+  } catch {}
 }
 
 function resetBookingScreens() {
-  patientDraft = { phone:'', mrn:'', name:'' };
   symptomMentionText = '';
   lastUserText = '';
-  patientCardPopulated = false;
   confirmedDoctor = { name:'', spec:'', fee:'' };
   currentDoctorListSpecialty = '';
   currentRecommendedDoctor = null;
 
   window.CityHealthTranscriptHistory = [];
+  document.getElementById('s1PatientAv').textContent = 'PT';
+  document.getElementById('s1PatientName').textContent = 'Patient';
+  document.getElementById('s1PatientId').textContent = '';
+  document.getElementById('cPatient').textContent = '—';
   window.dispatchEvent(new CustomEvent('cityhealth-transcript-history-updated'));
   // Clear transcript flags and user texts
   [1,2,3,4,5].forEach(s => {
@@ -1739,6 +1550,11 @@ function resetBookingScreens() {
    DOM ready
    ============================================================ */
 document.addEventListener('DOMContentLoaded', () => {
+  initManualBooking();
+  window.addEventListener('pagehide', () => {
+    stopBookingAgent();
+    window.cityHealthAgent?.stop();
+  });
 
   /* Open triggers */
   ['navBookBtn','heroFindBtn','ctaFindBtn','ctaBookBtn','widgetBookBtn'].forEach(id => {
@@ -1765,3 +1581,63 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById(`s${s}MicBtn`)?.addEventListener('click', () => onStepMicClick(s));
   });
 });
+/* Manual selection uses the same published roster and does not start a voice session. */
+function initManualBooking() {
+  const dialog = document.getElementById('manualBooking');
+  const form = document.getElementById('manualBookingForm');
+  const { doctor, date, slot } = form.elements;
+  const feedback = document.getElementById('manualBookingFeedback');
+  let roster = [];
+  const dateValue = value =>
+    [value.getFullYear(), value.getMonth() + 1, value.getDate()].map(part => String(part).padStart(2, '0')).join('-');
+
+  function updateSlots() {
+    const now = new Date();
+    const selected = doctor.value ? roster[Number(doctor.value)] : null;
+    const times = [...(selected?.slots?.morning || []), ...(selected?.slots?.evening || [])];
+    feedback.textContent = '';
+    const available = !date.value || !date.validity.valid ? [] : times.filter(time =>
+      date.value !== dateValue(now) || slotTimeToMinutes(time) > now.getHours() * 60 + now.getMinutes());
+    slot.replaceChildren(...available.map(time => new Option(time, time)));
+    slot.disabled = available.length === 0;
+    form.querySelector('[type="submit"]').disabled = slot.disabled;
+    if (selected && date.value && !available.length) feedback.textContent = 'No times available for that date.';
+  }
+
+  document.getElementById('manualBookingButton').addEventListener('click', async event => {
+    event.stopPropagation();
+    if (dialog.open) return;
+    form.reset();
+    doctor.replaceChildren(new Option('Loading doctors…', ''));
+    date.min = dateValue(new Date());
+    date.value = date.min;
+    updateSlots();
+    dialog.showModal();
+    try {
+      const response = await fetch('/api/doctors');
+      if (!response.ok) throw new Error('Doctor roster unavailable');
+      const data = await response.json();
+      roster = Object.values(data.doctors).flat();
+      doctor.replaceChildren(new Option('Choose a doctor', ''),
+        ...roster.map((entry, index) => new Option(entry.name, String(index))));
+      updateSlots();
+    } catch {
+      doctor.replaceChildren(new Option('Doctors unavailable', ''));
+      feedback.textContent = 'The doctor roster could not load. Close and try again.';
+    }
+  });
+  doctor.addEventListener('change', updateSlots);
+  date.addEventListener('change', updateSlots);
+  slot.addEventListener('change', () => { feedback.textContent = ''; });
+  document.getElementById('manualBookingClose').addEventListener('click', () => dialog.close());
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const requested = slot.value;
+    updateSlots();
+    const selected = roster[Number(doctor.value)];
+    if (!doctor.value || !selected || !date.validity.valid || !requested ||
+        ![...slot.options].some(option => option.value === requested)) return;
+    slot.value = requested;
+    feedback.textContent = selected.name + ' · ' + date.value + ' · ' + requested + '. No appointment was reserved.';
+  });
+}

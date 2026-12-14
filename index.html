@@ -29,9 +29,38 @@
     </div>
     <div class="nav-cta practo-nav-cta">
       <span class="location-pill"><i class="ti ti-map-pin"></i> Bengaluru <i class="ti ti-chevron-down"></i></span>
-      <button class="btn btn-outline">Login / Signup</button>
+      <button type="button" class="btn btn-outline" id="cityhealthAccount">Sign in</button>
+      <span id="cityhealthAccountStatus" role="status"></span>
     </div>
   </nav>
+
+  <dialog id="cityhealthSignIn" class="ch-auth-dialog" aria-labelledby="cityhealthSignInTitle">
+    <form id="cityhealthSignInForm">
+      <h2 id="cityhealthSignInTitle">Sign in to CityHealth</h2>
+      <label>Username <input name="username" autocomplete="username" maxlength="64" required autofocus></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <p id="cityhealthSignInFeedback" role="alert"></p>
+      <div class="ch-auth-actions">
+        <button type="button" class="btn btn-outline" id="cityhealthSignInCancel" data-auth-cancel>Cancel</button>
+        <button type="submit" class="btn btn-primary">Sign in</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="manualBooking" class="ch-auth-dialog" aria-labelledby="manualBookingTitle">
+    <form id="manualBookingForm">
+      <h2 id="manualBookingTitle">Choose an appointment time</h2>
+      <label>Doctor <select name="doctor" required></select></label>
+      <label>Date <input name="date" type="date" required></label>
+      <label>Time <select name="slot" required></select></label>
+      <p>This is a preview. Selecting a time does not reserve it.</p>
+      <p id="manualBookingFeedback" role="status"></p>
+      <div class="ch-auth-actions">
+        <button type="button" class="btn btn-outline" id="manualBookingClose">Close</button>
+        <button type="submit" class="btn btn-primary">Review selection</button>
+      </div>
+    </form>
+  </dialog>
 
   <main class="home-page practo-home practo-three-tile-home">
     <section class="practo-search-hero" id="find-doctor">
@@ -46,9 +75,10 @@
         <div class="service-visual service-ai"><i class="ti ti-robot"></i></div>
         <div class="service-body">
           <h2>Book an Online Appointment</h2>
-          <p>Talk to HealthBook AI and book instantly.</p>
+          <p>Talk to HealthBook AI or choose a time manually.</p>
           <span class="service-link">Talk to Agent <i class="ti ti-arrow-right"></i></span>
         </div>
+        <button type="button" class="btn btn-outline" id="manualBookingButton">Choose a time manually</button>
       </article>
 
       <article class="home-service-card doctors-card" id="scrollDoctorsTile">
@@ -277,16 +307,16 @@
           <div class="vf-context-card patient-side-card" id="s1ProfileCard" style="display:none;">
             <div class="history-card">
               <div class="history-header">
-                <div class="history-avatar" id="s1PatientAv">RK</div>
+                <div class="history-avatar" id="s1PatientAv">PT</div>
                 <div>
-                  <div class="history-name" id="s1PatientName">Rahul Kumar</div>
-                  <div class="history-id" id="s1PatientId">Patient ID: CH-2024-00847</div>
+                  <div class="history-name" id="s1PatientName">Demo patient</div>
+                  <div class="history-id" id="s1PatientId">Patient ID: </div>
                 </div>
-                <span class="verified-badge"><i class="ti ti-circle-check"></i> Verified</span>
+                <span class="verified-badge" hidden><i class="ti ti-circle-check"></i> Signed in</span>
               </div>
               <div class="history-grid">
-                <div class="history-item"><div class="history-item-label"><i class="ti ti-calendar"></i> Last visit</div><div class="history-item-val" id="s1LastVisit">12 Jan 2026 · Dr. Mehta</div></div>
-                <div class="history-item"><div class="history-item-label"><i class="ti ti-clipboard-list"></i> Total visits</div><div class="history-item-val" id="s1TotalVisits">3 consultations</div></div>
+                <div class="history-item"><div class="history-item-label"><i class="ti ti-calendar"></i> Last visit</div><div class="history-item-val" id="s1LastVisit">—</div></div>
+                <div class="history-item"><div class="history-item-label"><i class="ti ti-clipboard-list"></i> Total visits</div><div class="history-item-val" id="s1TotalVisits">—</div></div>
               </div>
               <!-- Current symptoms section, shown only after Step 2 detects symptoms -->
               <div class="past-diagnosis" id="s1DiagnosisCard">
@@ -323,7 +353,7 @@
             <div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div>
             <div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div>
           </div>
-          <div class="vf-agent-bubble" id="s1AgentBubble">"Hi! I'm HealthBook AI. To get started, please say your registered 10-digit mobile number so I can pull up your profile."</div>
+          <div class="vf-agent-bubble" id="s1AgentBubble">"Hi! I'm HealthBook AI. Sign in to use live voice booking."</div>
           <div class="vf-user-row"><span class="vf-you-label"><i class="ti ti-user"></i> You</span><span class="vf-user-text" id="s1UserText">Say your mobile number…</span></div>
 
           <!-- Step 1a: verifying spinner -->
@@ -481,19 +511,19 @@
             <div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div>
             <div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div><div class="vf-bar"></div>
           </div>
-          <div class="vf-agent-bubble" id="s5AgentBubble">"Updating your records now…"</div>
+          <div class="vf-agent-bubble" id="s5AgentBubble">"Reviewing your selection…"</div>
           <div class="vf-user-row" id="s5UserRow" style="visibility:hidden;"><span class="vf-you-label"><i class="ti ti-user"></i> You</span><span class="vf-user-text" id="s5UserText"></span></div>
 
           <!-- DB update animation -->
           <div class="vf-context-card" id="s5DbCard">
             <div class="db-anim">
               <div class="db-icon"><i class="ti ti-database"></i></div>
-              <div class="db-label">Updating patient database…</div>
+              <div class="db-label">Reviewing your selection…</div>
               <div class="db-bar"><div class="db-bar-fill" id="dbBarFill"></div></div>
               <div class="db-steps">
-                <div class="db-step" id="dbStep1"><i class="ti ti-loader-2 spin"></i> Creating appointment record…</div>
-                <div class="db-step" id="dbStep2" style="opacity:.3"><i class="ti ti-loader-2 spin"></i> Linking patient profile…</div>
-                <div class="db-step" id="dbStep3" style="opacity:.3"><i class="ti ti-loader-2 spin"></i> Scheduling reminders…</div>
+                <div class="db-step" id="dbStep1"><i class="ti ti-loader-2 spin"></i> Checking selected doctor…</div>
+                <div class="db-step" id="dbStep2" style="opacity:.3"><i class="ti ti-loader-2 spin"></i> Checking selected date…</div>
+                <div class="db-step" id="dbStep3" style="opacity:.3"><i class="ti ti-loader-2 spin"></i> Checking selected time…</div>
               </div>
             </div>
           </div>
@@ -501,8 +531,8 @@
           <!-- Confirmation card (replaces DB card) -->
           <div class="vf-context-card" id="s5ConfirmCard" style="display:none;">
             <div class="confirm-success-icon"><i class="ti ti-circle-check"></i></div>
-            <h2 class="confirm-title">Appointment Confirmed!</h2>
-            <p class="confirm-sub">Reminders sent via SMS &amp; WhatsApp.</p>
+            <h2 class="confirm-title">Appointment selection</h2>
+            <p class="confirm-sub">No appointment has been reserved.</p>
             <div class="confirm-card">
               <div class="confirm-row"><span class="confirm-label"><i class="ti ti-user-md"></i> Doctor</span><span class="confirm-value" id="cDocName">Dr. Anil Kumar</span></div>
               <div class="confirm-row"><span class="confirm-label"><i class="ti ti-stethoscope"></i> Specialty</span><span class="confirm-value" id="cDocSpec">General Physician</span></div>
@@ -510,15 +540,7 @@
               <div class="confirm-row"><span class="confirm-label"><i class="ti ti-calendar"></i> Date</span><span class="confirm-value" id="cDate">Tomorrow, 28 May 2026</span></div>
               <div class="confirm-row"><span class="confirm-label"><i class="ti ti-clock"></i> Time</span><span class="confirm-value confirm-value--blue" id="cTime">10:30 AM</span></div>
               <div class="confirm-row"><span class="confirm-label"><i class="ti ti-id-badge"></i> Patient</span><span class="confirm-value" id="cPatient">—</span></div>
-              <div class="confirm-row" style="border:none;"><span class="confirm-label"><i class="ti ti-shield-check"></i> Status</span><span class="confirmed-badge"><i class="ti ti-circle-check"></i> Confirmed</span></div>
-            </div>
-            <div class="reminder-section">
-              <div class="reminder-title"><i class="ti ti-bell-ringing"></i> Smart reminders scheduled</div>
-              <div class="reminder-list">
-                <div class="reminder-item"><div class="reminder-icon reminder-icon--blue"><i class="ti ti-message"></i></div><div><div class="reminder-when">24 hours before</div><div class="reminder-channels"><span class="r-chip">SMS</span><span class="r-chip">WhatsApp</span><span class="r-chip">Email</span></div></div></div>
-                <div class="reminder-item"><div class="reminder-icon reminder-icon--green"><i class="ti ti-bell"></i></div><div><div class="reminder-when">2 hours before</div><div class="reminder-channels"><span class="r-chip">Push</span><span class="r-chip">SMS</span></div></div></div>
-                <div class="reminder-item"><div class="reminder-icon reminder-icon--amber"><i class="ti ti-clock-hour-4"></i></div><div><div class="reminder-when">30 minutes before</div><div class="reminder-channels"><span class="r-chip">Push</span><span class="r-chip">WhatsApp</span></div></div></div>
-              </div>
+              <div class="confirm-row" style="border:none;"><span class="confirm-label"><i class="ti ti-shield-check"></i> Status</span><span class="confirmed-badge"><i class="ti ti-circle-check"></i> Selected</span></div>
             </div>
             <button class="btn btn-outline btn-full" id="bfDoneBtn" style="margin-top:16px;"><i class="ti ti-home"></i> Back to Home</button>
           </div>
@@ -543,127 +565,10 @@
 
   <!-- CityHealth Agora integration (load order matters) -->
   <script src="js/config.js"></script>
+  <script src="js/auth.js"></script>
   <script src="js/agora.js"></script>
   <script src="js/app.js"></script>
   <script src="js/booking.js"></script>
-
-<script id="cityHealthPatientCardOnlyFix">
-(function () {
-  var symptoms = ["fever","sore throat","cough","cold","headache","body pain","runny nose","fatigue","chest pain","stomach pain","nausea","vomiting","dizziness","shortness of breath"];
-  var scheduled = false, updating = false;
-
-  function norm(v){ return (v||"").toLowerCase().replace(/\s+/g," ").trim(); }
-
-  function isHomePage(){
-    var t = norm(document.body.innerText || "");
-    return t.indexOf("book an online appointment") >= 0 && t.indexOf("find doctors by department") >= 0;
-  }
-
-  function isAgentConversationPage(){
-    var t = norm(document.body.innerText || "");
-    return t.indexOf("healthbook ai") >= 0 && (t.indexOf("agent speaking") >= 0 || t.indexOf("listening for your voice") >= 0 || t.indexOf("agora conversational ai") >= 0);
-  }
-
-  function randDate(){
-    if(!window.__chLastVisit){
-      var d = new Date();
-      d.setDate(d.getDate() - (Math.floor(Math.random()*180)+5));
-      window.__chLastVisit = d.toLocaleDateString("en-IN", {day:"2-digit", month:"short", year:"numeric"});
-    }
-    return window.__chLastVisit;
-  }
-
-  function randVisits(){
-    if(!window.__chVisits) window.__chVisits = Math.floor(Math.random()*9)+2;
-    return window.__chVisits + " consultations";
-  }
-
-  function foundSymptoms(){
-    var t = norm(document.body.innerText);
-    var out = [];
-    symptoms.forEach(function(s){ if(t.indexOf(s) >= 0 && out.indexOf(s) < 0) out.push(s); });
-    return out.length ? out.slice(0,4) : ["fever","sore throat"];
-  }
-
-  function ensureCard(){
-    var card = document.getElementById("cityHealthDynamicPatientCard");
-    if(card) return card;
-
-    var wrap = document.createElement("div");
-    wrap.id = "cityHealthLeftPatientCardWrap";
-    wrap.style.cssText = "position:fixed;left:24px;top:104px;width:360px;max-width:calc(100vw - 48px);z-index:10;";
-    wrap.innerHTML = '<aside id="cityHealthDynamicPatientCard" style="display:none;background:#fff;border:1px solid #e5e7eb;border-radius:20px;box-shadow:0 20px 45px rgba(15,45,90,.12);overflow:hidden;font-family:inherit;color:#111827;">' +
-      '<div style="display:flex;gap:16px;align-items:center;padding:24px 24px 20px;">' +
-      '<div id="chPatientInitials" style="width:64px;height:64px;border-radius:50%;background:#dbeafe;color:#1d4ed8;display:grid;place-items:center;font-weight:800;font-size:22px;">VP</div>' +
-      '<div style="min-width:0;flex:1;"><div id="chPatientName" style="font-weight:800;font-size:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Verified Patient</div><div style="color:#98a2b3;font-size:15px;margin-top:4px;">Patient verified from conversation</div></div>' +
-      '<div style="background:#dcfce7;color:#166534;border-radius:999px;padding:8px 14px;font-weight:800;">⊙ Verified</div></div>' +
-      '<div style="border-top:1px solid #eef2f7;padding:20px 24px;"><div style="color:#98a2b3;font-weight:800;letter-spacing:.06em;font-size:14px;">▣ LAST VISIT</div><div id="chLastVisit" style="font-size:18px;font-weight:700;margin-top:8px;"></div></div>' +
-      '<div style="border-top:1px solid #eef2f7;padding:20px 24px;"><div style="color:#98a2b3;font-weight:800;letter-spacing:.06em;font-size:14px;">▣ TOTAL VISITS</div><div id="chTotalVisits" style="font-size:18px;font-weight:700;margin-top:8px;"></div></div>' +
-      '<div style="border-top:1px solid #eef2f7;padding:20px 24px;"><div style="color:#667085;font-weight:800;letter-spacing:.06em;font-size:14px;">♧ CURRENT SYMPTOMS</div><div style="margin-top:12px;"><span id="chPrimarySymptom" style="display:inline-block;background:#dbeafe;color:#1d4ed8;border-radius:999px;padding:8px 14px;font-weight:800;"></span></div><div id="chOtherSymptoms" style="color:#667085;font-size:17px;margin-top:14px;"></div></div>' +
-      '</aside>';
-    document.body.appendChild(wrap);
-    return document.getElementById("cityHealthDynamicPatientCard");
-  }
-
-  function patientName(){
-    var txt = document.body.innerText || "";
-    var m = txt.match(/welcome back,\s*([^\.\n"]+)/i);
-    if(m && m[1]) return m[1].trim();
-    return "Verified Patient";
-  }
-
-  function initials(name){
-    return (name||"VP").trim().split(/\s+/).slice(0,2).map(function(p){return p.charAt(0);}).join("").toUpperCase() || "VP";
-  }
-
-  function updateCard(){
-    var card = ensureCard();
-
-    if (isHomePage() || !isAgentConversationPage()) {
-      card.style.display = "none";
-      return;
-    }
-
-    var txt = document.body.innerText || "";
-    if(!/identity verified|welcome back/i.test(txt)) {
-      card.style.display = "none";
-      return;
-    }
-
-    var name = patientName(), s = foundSymptoms();
-    card.style.display = "block";
-    document.getElementById("chPatientName").textContent = name;
-    document.getElementById("chPatientInitials").textContent = initials(name);
-    document.getElementById("chLastVisit").textContent = randDate();
-    document.getElementById("chTotalVisits").textContent = randVisits();
-    document.getElementById("chPrimarySymptom").textContent = s[0] || "fever";
-    document.getElementById("chOtherSymptoms").textContent = s.slice(1).join(", ") || "sore throat";
-  }
-
-  function update(){
-    if(updating) return;
-    updating = true;
-    try { updateCard(); } finally { updating = false; }
-  }
-
-  function schedule(){
-    if(scheduled || updating) return;
-    scheduled = true;
-    requestAnimationFrame(function(){ scheduled = false; update(); });
-  }
-
-  new MutationObserver(schedule).observe(document.body, {childList:true, subtree:true, characterData:true});
-  window.cityHealthRefreshPatientCard = update;
-  schedule();
-  setTimeout(update,300);
-  setTimeout(update,1200);
-})();
-</script>
-
-
-
-
-
 
 <!-- CityHealth call screen split layout: conversation + dynamic context widget -->
 <style id="cityHealthSplitConversationUiStyles">
@@ -771,7 +676,6 @@
   .ch-right-panel .confirm-value{flex:1;text-align:right;color:#0f172a !important;font-size:15px !important;font-weight:900 !important;line-height:1.3 !important;overflow-wrap:anywhere;}
   .ch-right-panel .confirm-value--blue{color:#0b63f6 !important;}
   .ch-right-panel .confirmed-badge{white-space:nowrap;background:#dcfce7 !important;color:#15803d !important;border-radius:999px !important;padding:8px 12px !important;font-size:13px !important;font-weight:900 !important;}
-  .ch-right-panel .reminder-section{margin-top:16px !important;padding:16px !important;border:1px solid #e5edf7 !important;border-radius:16px !important;background:#f8fbff !important;}
   .ch-right-panel .btn-full{margin-top:14px !important;}
   @media (max-width:1300px){.booking-overlay.is-open .bf-main{grid-template-columns:240px minmax(500px,1fr) 380px !important;padding:18px !important}.ch-right-panel{height:calc(100vh - 156px);max-height:calc(100vh - 156px)}.booking-overlay.is-open .vf-context-card.patient-side-card{max-height:calc(100vh - 156px) !important}.ch-user-preview{width:142px;height:142px;top:20px;right:20px}.ch-control-btn{width:54px;min-width:54px}.ch-avatar-text{font-size:16px}}
   @media (max-width:1050px){.booking-overlay.is-open .bf-main{display:block !important;overflow-y:auto !important}.booking-overlay.is-open .bf-screen.active{height:auto !important}.booking-overlay.is-open .vf-context-card.patient-side-card,.ch-right-panel{height:auto !important;max-height:none !important;margin:16px 0 !important}.ch-call-stage{height:620px}.ch-right-panel{min-height:720px}.ch-conversation{max-height:none}.ch-context-body{max-height:520px}}
@@ -821,6 +725,7 @@
       var stream=window.CityHealthLocalCameraStream;
       if(!stream || !stream.getVideoTracks || !stream.getVideoTracks().length){
         stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:360},facingMode:'user'},audio:false});
+        if(!qs('#bookingOverlay.is-open')){stream.getTracks().forEach(function(track){track.stop();});return false;}
         window.CityHealthLocalCameraStream=stream;
       }
       window.CityHealthCameraEnabled=true;
@@ -829,7 +734,7 @@
       qsa('.ch-camera').forEach(function(btn){btn.classList.remove('is-off'); var i=btn.querySelector('i'); if(i) i.className='ti ti-video';});
       return true;
     }catch(err){
-      console.warn('[CityHealth] Camera preview failed:', err);
+      console.warn('[CityHealth] Camera preview failed.');
       cameraPreviews().forEach(function(preview){
         preview.classList.remove('has-video');
         preview.classList.add('is-camera-off');
@@ -893,10 +798,9 @@
       if(ok) setLocalCameraEnabled(true);
     });
     stage.querySelector('.ch-end').addEventListener('click',function(){ stopLocalCameraPreview(); var b=qs('#bfClose'); if(b) b.click(); });
-    setTimeout(function(){ startLocalCameraPreview().then(function(ok){
-      var cam=stage.querySelector('.ch-camera');
-      if(cam){ cam.classList.toggle('is-off', !ok); cam.querySelector('i').className=ok?'ti ti-video':'ti ti-video-off'; }
-    }); }, 350);
+    var cameraButton=stage.querySelector('.ch-camera');
+    cameraButton.classList.add('is-off');
+    cameraButton.querySelector('i').className='ti ti-video-off';
     return stage;
   }
   function ensureStage(page){
@@ -962,7 +866,7 @@
     }
     return '<div class="ch-symptom-fallback"><h4>Symptoms identified for current call</h4><div class="ch-tag-row">'+detected.map(function(s){return '<span class="ch-tag">'+escapeHtml(s)+'</span>';}).join('')+'</div><div class="ch-note"><i class="ti ti-info-circle"></i><span>These symptoms are AI-identified based on the live conversation and will be used to recommend the right doctors.</span></div><button class="ch-view-history">View History <i class="ti ti-arrow-right"></i></button></div>';
   }
-  function fallbackVerify(){return '<div class="ch-symptom-fallback"><h4>Patient verification</h4><div class="ch-note"><i class="ti ti-shield-check"></i><span>Once the identity is verified, the patient card stays visible on the left and the conversation continues here.</span></div></div>'}
+  function fallbackVerify(){return '<div class="ch-symptom-fallback"><h4>Patient verification</h4><div class="ch-note"><i class="ti ti-shield-check"></i><span>Sign in to use live voice booking.</span></div></div>'}
   var movedCard=null, movedPlaceholder=null;
   function moveCard(card){
     var body=qs('#chContextBody'); if(!body) return false;
@@ -1005,13 +909,28 @@
   function sync(){
     var overlay=qs('#bookingOverlay');
     var overlayOpen=overlay && overlay.classList.contains('is-open');
-    if(!overlayOpen){renderTranscript(); return;}
+    if(!overlayOpen){ if(window.CityHealthLocalCameraStream) stopLocalCameraPreview(); renderTranscript(); return; }
     var activePage=qs('.bf-screen.active .vf-page') || qs('.bf-screen.active') || qs('.vf-page');
     ensureStage(activePage); ensureRightPanel(); renderTranscript(); renderContext(); updateStageStatus();
     if(window.cityHealthAgent && typeof window.cityHealthAgent.replayAvatarVideo==='function'){window.cityHealthAgent.replayAvatarVideo();}
     if(window.CityHealthLocalCameraStream && window.CityHealthCameraEnabled){attachStreamToPreviews(window.CityHealthLocalCameraStream);}
   }
-  function init(){sync(); window.addEventListener('cityhealth-transcript-history-updated', function(){requestAnimationFrame(renderTranscript)}); new MutationObserver(function(){requestAnimationFrame(sync)}).observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style']});}
+  function init(){
+    sync();
+    window.addEventListener('cityhealth-transcript-history-updated', function(){requestAnimationFrame(renderTranscript)});
+    var options={childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','style']};
+    var scheduled=false;
+    var observer=new MutationObserver(function(){
+      if(scheduled) return;
+      scheduled=true;
+      requestAnimationFrame(function(){
+        scheduled=false;
+        observer.disconnect();
+        try { sync(); } finally { observer.observe(document.body,options); }
+      });
+    });
+    observer.observe(document.body,options);
+  }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',init); else init();
 })();
 </script>

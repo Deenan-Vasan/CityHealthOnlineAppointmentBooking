@@ -33,14 +33,17 @@ class CityHealthAgora {
     this._localTrack  = null;
     this._remoteTrack = null;      // remote audio track
     this._avatarVideoTrack = null; // Anam avatar remote video track
-    this._avatarUid = String((config && config.ANAM_AVATAR_RTC_UID) || 987654321);
+    this._avatarUid = null;
     this._avatarVideoContainer = null;
-    this._agentId     = null;      // Agora Conversational AI agent instance ID
+    this._audioElement = null;
+    this._roomId = null;
+    this._startPromise = null;
+    this._stopPromise = null;
+    this._cancelled = false;
     this._channelName = null;
     this._uid         = null;
     this._agentUid    = null;      // remote UID published by the AI agent
     this._volInterval    = null;
-    this._pollInterval   = null;
     this._silenceCount   = 0;
     this._pendingChunks  = new Map();  // for reassembling multi-part stream messages
     this._state       = 'idle';    // idle | connecting | listening | speaking | thinking
@@ -65,7 +68,7 @@ class CityHealthAgora {
 
   _emit(event, data = {}) {
     (this._handlers[event] || []).forEach(fn => {
-      try { fn(data); } catch (e) { console.error('[CityHealthAgora] handler error:', e); }
+      try { fn(data); } catch { console.error('[CityHealthAgora] Event handler failed.'); }
     });
   }
 
@@ -73,147 +76,87 @@ class CityHealthAgora {
      Public API
      ============================================================ */
 
-  /**
-   * Start a session: join RTC channel, publish mic, launch AI agent.
-   * The Agora Web SDK is lazy-loaded on the first call so it never
-   * triggers camera/mic permission prompts on the home screen.
-   * @param {object} [opts]
-   * @param {string} [opts.channelName]  Override channel name
-   * @param {number} [opts.uid]          Override local user UID (random if omitted)
-   */
-  async start(opts = {}) {
-    if (this._connected) return;
+  /** Join the server-assigned RTC room, publish the microphone, and start the agent. */
+  start(flow = 'widget') {
+    if (this._connected || this._stopPromise) return Promise.resolve(false);
+    if (!this._startPromise) {
+      this._cancelled = false;
+      this._startPromise = this._start(flow).finally(() => { this._startPromise = null; });
+    }
+    return this._startPromise;
+  }
 
+  async _start(flow) {
     this._setState('connecting');
-
-    // ── 0. Lazy-load the Agora Web RTC SDK ─────────────────────
-    //       Deferred until start() so the SDK's internal device
-    //       enumeration (which triggers the browser camera/mic
-    //       permission prompt) only happens on the conversation
-    //       screen, not on the home page.
     try {
       await CityHealthAgora._loadSDK();
-    } catch (sdkErr) {
-      this._emit('error', { message: 'Failed to load Agora RTC SDK. Check your network connection.' });
-      this._setState('idle');
-      return;
-    }
-
-    // Enable Agora Web SDK log upload for the user/client side.
-    CityHealthAgora.enableLogUpload();
-
-    try {
-      // ── 1. Wait for App ID to finish loading from /api/config ─
-      if (!this._cfg.AGORA_APP_ID && this._cfg._appIdReady) {
-        await this._cfg._appIdReady;
-      }
-      if (!this._cfg.AGORA_APP_ID || this._cfg.AGORA_APP_ID === 'YOUR_AGORA_APP_ID') {
-        this._emit('error', { message: 'AGORA_APP_ID is not configured. Make sure your .env has AGORA_APP_ID set and the server is running.' });
-        return;
-      }
-
-      // ── 2. Request microphone permission FIRST (before anything else)
-      console.log('[CityHealthAgora] Requesting microphone permission…');
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach(t => t.stop()); // release immediately; Agora opens its own
-        console.log('[CityHealthAgora] Microphone permission granted ✓');
-      } catch (permErr) {
-        this._emit('error', { message: 'Microphone access denied. Please allow microphone access and try again.' });
-        return;
-      }
-
-      // ── 3. Derive channel name and UID ──────────────────────
-      this._uid         = opts.uid         || Math.floor(Math.random() * 100000) + 10000;
-      this._channelName = opts.channelName || this._cfg.CHANNEL_PREFIX + this._uid;
-
-      // ── 4. Fetch RTC token from backend ────────────────────
-      const tokenRes = await this._fetchJSON(
-        `${this._cfg.SERVER_URL}/api/token?channel=${this._channelName}&uid=${this._uid}`
-      );
-
-      // ── 5. Create Agora RTC client ──────────────────────────
+      if (this._cancelled) return false;
+      AgoraRTC.setLogLevel?.(4);
+      AgoraRTC.disableLogUpload?.();
+      const tokenRes = await this._post('/api/token', { flow });
+      this._roomId = tokenRes.roomId;
+      this._uid = tokenRes.uid;
+      this._channelName = tokenRes.channel;
+      this._agentUid = tokenRes.agentUid;
+      this._avatarUid = String(tokenRes.avatarUid);
+      if (this._cancelled) return false;
       this._client = AgoraRTC.createClient({ mode: 'rtc', codec: 'h264' });
       this._bindClientEvents();
-
-      // ── 6. Join channel ─────────────────────────────────────
-      // token may be null when App Certificate is disabled — Agora accepts null
-      await this._client.join(
-        this._cfg.AGORA_APP_ID,
-        this._channelName,
-        tokenRes.token || null,
-        this._uid
-      );
-
-      // ── 7. Create + publish local microphone track ──────────
+      await this._client.join(tokenRes.appId, this._channelName, tokenRes.token, this._uid);
+      if (this._cancelled) return false;
       this._localTrack = await AgoraRTC.createMicrophoneAudioTrack({
-        encoderConfig: {
-          sampleRate: this._cfg.AUDIO.SAMPLE_RATE,
-          stereo: false,
-        },
+        encoderConfig: { sampleRate: this._cfg.AUDIO.SAMPLE_RATE, stereo: false },
       });
+      if (this._cancelled) return false;
       await this._client.publish([this._localTrack]);
-      console.log('[CityHealthAgora] Mic published to channel ✓');
-
-      // ── 8. Start Agora Conversational AI agent via backend ──
-      const agentRes = await this._fetchJSON(
-        `${this._cfg.SERVER_URL}/api/agent/start`,
-        {
-          method:  'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            channelName:  this._channelName,
-            uid:          this._uid,
-            systemPrompt: opts.systemPrompt || this._cfg.AGENT_SYSTEM_PROMPT,
-            greeting:     opts.greeting     || this._cfg.AGENT_GREETING,
-            clientNow:    new Date().toISOString(),
-            clientLocalNow: new Date().toString(),
-            clientLocalHour: new Date().getHours(),
-            clientLocalMinute: new Date().getMinutes(),
-            clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
-          }),
-        }
-      );
-      this._agentId = agentRes.agent_id;
-      console.log('[CityHealthAgora] Agent started, id:', this._agentId);
-
+      if (this._cancelled) return false;
+      await this._post('/api/agent/start', {
+        roomId: this._roomId,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      });
+      if (this._cancelled) return false;
       this._connected = true;
       this._setState('listening');
-      this._emit('connected', { channelName: this._channelName, uid: this._uid });
-
-      // Warn if agent hasn't published audio after 8 seconds
-      setTimeout(() => {
-        if (!this._agentUid) {
-          console.warn('[CityHealthAgora] ⚠ Agent has not published audio after 8s.');
-        }
-      }, 8000);
-
-    } catch (err) {
-      console.error('[CityHealthAgora] start() failed:', err);
-      this._emit('error', { message: err.message || 'Failed to connect to voice agent.' });
-      await this._cleanup();
+      this._emit('connected');
+      return true;
+    } catch (error) {
+      if (!this._cancelled) {
+        const message = error.status === 401 ? 'Sign in to use live voice.' :
+          'Failed to connect to the voice agent. Check microphone access and try again.';
+        this._emit('error', { message });
+      }
+      await Promise.all([this._releaseRoom(), this._cleanup()]);
+      return false;
     }
   }
 
-  /**
-   * Stop the session: tell the agent to leave, then leave RTC channel.
-   */
-  async stop() {
-    if (!this._connected && this._state === 'idle') return;
+  stop() {
+    if (this._stopPromise) return this._stopPromise;
+    this._cancelled = true;
+    this._stopPromise = (async () => {
+      await this._startPromise;
+      try { await Promise.all([this._releaseRoom(), this._cleanup()]); }
+      finally { this._emit('disconnected'); }
+    })().finally(() => { this._stopPromise = null; });
+    return this._stopPromise;
+  }
+
+  async _releaseRoom() {
+    const roomId = this._roomId;
+    this._roomId = null;
+    if (roomId) await this._post('/api/agent/stop', { roomId }).catch(() => {});
+  }
+
+  async _renewToken(client) {
+    const roomId = this._roomId;
+    if (this._cancelled || !roomId) return;
     try {
-      if (this._agentId) {
-        await this._fetchJSON(
-          `${this._cfg.SERVER_URL}/api/agent/stop`,
-          {
-            method:  'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ agent_id: this._agentId }),
-          }
-        ).catch(e => console.warn('[CityHealthAgora] agent stop warning:', e.message));
-      }
-    } finally {
-      await this._cleanup();
-      this._emit('disconnected', {});
+      const { token } = await this._post('/api/token', { roomId });
+      if (!this._cancelled && this._client === client && this._roomId === roomId) await client.renewToken(token);
+    } catch {
+      if (this._cancelled || this._client !== client) return;
+      this._emit('error', { message: 'Connection lost. Reopen the voice session to continue.' });
+      this.stop();
     }
   }
 
@@ -250,13 +193,11 @@ class CityHealthAgora {
     if (CityHealthAgora._sdkReady) return CityHealthAgora._sdkReady;
 
     const AGORA_SDK_URL = 'https://download.agora.io/sdk/release/AgoraRTC_N-4.24.3.js';
-    console.log('[CityHealthAgora] Lazy-loading Agora RTC SDK…');
 
     CityHealthAgora._sdkReady = new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = AGORA_SDK_URL;
       script.onload = () => {
-        console.log('[CityHealthAgora] Agora RTC SDK loaded ✓');
         resolve();
       };
       script.onerror = () => reject(new Error('Failed to load Agora RTC SDK from ' + AGORA_SDK_URL));
@@ -272,26 +213,6 @@ class CityHealthAgora {
      ============================================================ */
   static resumeAudioContext() {
     CityHealthAgora._resumeCtxStatic();
-  }
-
-  /**
-   * Enable Agora Web SDK log upload for the local browser user.
-   * Safe to call multiple times; the SDK API is invoked once per page load.
-   */
-  static enableLogUpload() {
-    if (CityHealthAgora._logUploadEnabled) return true;
-    try {
-      if (typeof AgoraRTC !== 'undefined' && typeof AgoraRTC.enableLogUpload === 'function') {
-        AgoraRTC.enableLogUpload();
-        CityHealthAgora._logUploadEnabled = true;
-        console.log('[CityHealthAgora] AgoraRTC.enableLogUpload() enabled for user client logs ✓');
-        return true;
-      }
-      console.warn('[CityHealthAgora] AgoraRTC.enableLogUpload() is not available in this SDK build.');
-    } catch (err) {
-      console.warn('[CityHealthAgora] Failed to enable Agora log upload:', err && err.message ? err.message : err);
-    }
-    return false;
   }
 
   static _resumeCtxStatic() {
@@ -376,11 +297,9 @@ class CityHealthAgora {
         try { this._avatarVideoTrack.stop(); } catch {}
         this._avatarVideoTrack.play(container);
         this._avatarVideoContainer = container;
-        console.log('[CityHealthAgora] Avatar video attached to persistent container ✓');
       }
       return true;
     } catch (err) {
-      console.warn('[CityHealthAgora] Failed to re-attach avatar video:', err && err.message ? err.message : err);
       return false;
     }
   }
@@ -393,40 +312,32 @@ class CityHealthAgora {
 
     // Handle browsers that block autoplay
     AgoraRTC.onAutoplayFailed = () => {
-      console.warn('[CityHealthAgora] Autoplay blocked — showing enable-audio button');
       this._showEnableAudioBtn();
     };
 
     c.on('user-published', async (user, mediaType) => {
-      console.log('[CityHealthAgora] user-published uid:', user.uid, 'mediaType:', mediaType);
       const remoteUid = String(user.uid);
       const isAvatar = remoteUid === this._avatarUid;
+      const isAgent = remoteUid === String(this._agentUid);
+      if (this._cancelled) return;
+      if ((mediaType === 'video' && !isAvatar) || (mediaType === 'audio' && !isAgent)) return;
 
       try {
         await c.subscribe(user, mediaType);
+        if (this._cancelled || this._client !== c) return;
 
         if (mediaType === 'video') {
           const videoTrack = user.videoTrack;
           if (!videoTrack) {
-            console.warn('[CityHealthAgora] videoTrack unavailable for uid:', user.uid);
             return;
           }
 
-          if (isAvatar || !this._avatarVideoTrack) {
-            this._avatarVideoTrack = videoTrack;
-            const played = this.replayAvatarVideo();
-            if (played) {
-              console.log('[CityHealthAgora] Avatar video playing in active AI avatar container ✓ uid:', user.uid);
-            } else {
-              console.warn('[CityHealthAgora] AI avatar container not found; cannot render avatar video');
-            }
-          }
+          this._avatarVideoTrack = videoTrack;
+          this.replayAvatarVideo();
           return;
         }
 
         if (mediaType === 'audio') {
-          this._agentUid = user.uid;
-
           // Retry up to 3 times if audioTrack isn't ready yet.
           for (let i = 0; i < 3; i++) {
             this._remoteTrack = user.audioTrack;
@@ -434,18 +345,16 @@ class CityHealthAgora {
             await new Promise(r => setTimeout(r, 400));
           }
           if (!this._remoteTrack) {
-            console.warn('[CityHealthAgora] audioTrack unavailable — audio may not play');
             this._startVolumeMonitor();
             return;
           }
 
-          console.log('[CityHealthAgora] Subscribed to remote audio track ✓ uid:', user.uid);
 
           // Approach 1: Direct MediaStream -> <audio> element.
-          let audioEl = document.getElementById('_ch_agent_audio_');
+          let audioEl = this._audioElement;
           if (!audioEl) {
             audioEl              = document.createElement('audio');
-            audioEl.id           = '_ch_agent_audio_';
+            this._audioElement    = audioEl;
             audioEl.autoplay     = true;
             audioEl.playsInline  = true;
             audioEl.controls     = false;
@@ -457,30 +366,26 @@ class CityHealthAgora {
             if (mediaTrack) {
               audioEl.srcObject = new MediaStream([mediaTrack]);
               await audioEl.play();
-              console.log('[CityHealthAgora] Audio playing via <audio>.srcObject ✓');
             }
           } catch (e) {
-            console.warn('[CityHealthAgora] srcObject play failed, falling back to Agora play():', e.message);
           }
 
           // Approach 2: Agora built-in play() as fallback.
           await this._resumeAudioCtx();
           this._remoteTrack.setVolume(400);
           this._remoteTrack.play();
-          console.log('[CityHealthAgora] Remote audio play() called ✓ vol=400 uid:', user.uid);
 
           this._startVolumeMonitor();
         }
-      } catch (err) {
-        console.error('[CityHealthAgora] Failed to subscribe to remote', mediaType, 'track:', err);
+      } catch {
+        if (!this._cancelled) this._emit('error', { message: 'Remote media is unavailable.' });
       }
     });
 
     c.on('user-unpublished', (user, mediaType) => {
-      if (mediaType === 'audio' && user.uid === this._agentUid) {
+      if (mediaType === 'audio' && String(user.uid) === String(this._agentUid)) {
         this._stopVolumeMonitor();
         this._remoteTrack = null;
-        console.log('[CityHealthAgora] Remote audio unpublished (TTS chunk end).');
       }
       if (mediaType === 'video' && this._avatarVideoTrack) {
         const remoteUid = String(user.uid);
@@ -490,16 +395,14 @@ class CityHealthAgora {
           this._avatarVideoContainer = null;
           const container = this._getAvatarContainer();
           if (container) container.classList.remove('has-avatar-video');
-          console.log('[CityHealthAgora] Avatar video unpublished.');
         }
       }
     });
 
     c.on('user-left', (user) => {
       const remoteUid = String(user.uid);
-      if (user.uid === this._agentUid) {
+      if (String(user.uid) === String(this._agentUid)) {
         this._stopVolumeMonitor();
-        console.log('[CityHealthAgora] Agent left channel.');
       }
       if (remoteUid === this._avatarUid && this._avatarVideoTrack) {
         try { this._avatarVideoTrack.stop(); } catch {}
@@ -507,24 +410,27 @@ class CityHealthAgora {
         this._avatarVideoContainer = null;
         const container = this._getAvatarContainer();
         if (container) container.classList.remove('has-avatar-video');
-        console.log('[CityHealthAgora] Avatar left channel.');
       }
     });
 
-    // Stream messages — agent transcripts + state signals
+    c.on('token-privilege-will-expire', () => this._renewToken(c));
+    c.on('token-privilege-did-expire', () => {
+      if (this._cancelled) return;
+      this._emit('error', { message: 'Connection lost. Reopen the voice session to continue.' });
+      this.stop();
+    });
+
+    // Accept transcripts and UI signals only from the assigned agent UID.
     c.on('stream-message', (uid, data) => {
-      console.log('[CityHealthAgora] RAW stream-message from uid:', uid, 'length:', data?.length);
-      if (uid === this._uid) return; // ignore our own echoed messages
-      if (this._agentUid === null) this._agentUid = uid; // latch first remote sender
+      if (String(uid) !== String(this._agentUid) || this._cancelled) return;
       this._handleStreamMessage(data);
     });
 
     // Connection state changes
     c.on('connection-state-change', (curState, prevState) => {
-      console.log(`[CityHealthAgora] Connection: ${prevState} → ${curState}`);
-      if (curState === 'DISCONNECTED' && this._connected) {
+      if (curState === 'DISCONNECTED' && this._connected && !this._cancelled) {
         this._emit('error', { message: 'Connection lost. Please try again.' });
-        this._cleanup();
+        this.stop();
       }
     });
 
@@ -598,9 +504,12 @@ class CityHealthAgora {
     const partIndex = Number(partIndexRaw) - 1;
     const total     = Number(totalRaw);
 
-    if (!messageId || isNaN(partIndex) || isNaN(total)) return null;
+    if (!messageId || messageId.length > 128 || !Number.isInteger(partIndex) ||
+        !Number.isInteger(total) || partIndex < 0 || total < 1 || partIndex >= total || total > 128) return null;
+    if (!this._pendingChunks.has(messageId) && this._pendingChunks.size >= 32) return null;
 
     const chunks = this._pendingChunks.get(messageId) ?? new Array(total).fill('');
+    if (chunks.length !== total) return null;
     chunks[partIndex] = base64Part;
     this._pendingChunks.set(messageId, chunks);
 
@@ -615,14 +524,12 @@ class CityHealthAgora {
 
   _handleStreamMessage(rawData) {
     const raw = new TextDecoder('utf-8').decode(rawData);
-    console.log('[CityHealthAgora] RAW stream:', raw.slice(0, 160));
 
     let msg = this._acceptDatastreamChunk(raw);
     if (!msg) {
       try { msg = JSON.parse(raw); } catch { return; }
     }
 
-    console.log('[CityHealthAgora] parsed message:', JSON.stringify(msg).slice(0, 200));
 
     const obj = msg.object || msg.data_type || msg.type || '';
 
@@ -631,7 +538,6 @@ class CityHealthAgora {
       try {
         const content = typeof msg.content === 'string' ? JSON.parse(msg.content) : msg.content;
         if (content && content.type === 'ui_signal') {
-          console.log('[CityHealthAgora] ui-signal:', content);
           this._emit('ui-signal', content);
           return;
         }
@@ -685,83 +591,20 @@ class CityHealthAgora {
     if (this._state === newState) return;
     const prev = this._state;
     this._state = newState;
-    console.log(`[CityHealthAgora] state: ${prev} → ${newState}`);
     this._emit('state-change', { state: newState, prev });
-  }
-
-  /* ============================================================
-     Transcription polling via /api/agent/turns
-     ============================================================ */
-  _startTranscriptPolling() {
-    if (this._pollInterval) return;
-
-    const seen         = new Set();
-    let   lastAgent    = '';
-    let   lastUser     = '';
-    let   failCount    = 0;
-    const MAX_FAILS    = 5;
-
-    this._pollInterval = setInterval(async () => {
-      if (!this._agentId || !this._connected) return;
-      try {
-        const base = this._cfg.SERVER_URL || '';
-        const res  = await fetch(`${base}/api/agent/turns/${this._agentId}`);
-
-        if (!res.ok) {
-          failCount++;
-          if (failCount >= MAX_FAILS) {
-            console.warn('[CityHealthAgora] Transcript polling stopped after', failCount, 'failures (status', res.status, ')');
-            this._stopTranscriptPolling();
-          }
-          return;
-        }
-
-        failCount = 0;
-        const raw   = await res.json();
-        const turns = raw.turns || raw.items || raw.data || (Array.isArray(raw) ? raw : []);
-        if (!turns.length) return;
-
-        turns.forEach(turn => {
-          const role    = (turn.role || turn.speaker || '').toLowerCase();
-          const content = (turn.content || turn.text || turn.message || '').trim();
-          const status  = (turn.status || 'complete').toLowerCase();
-          const key     = `${role}:${content}`;
-          if (!content || seen.has(key)) return;
-          seen.add(key);
-          const final = !status.includes('progress') && !status.includes('speaking');
-          if (role === 'assistant' || role === 'agent') {
-            if (content !== lastAgent) {
-              lastAgent = content;
-              this._emit('agent-transcript', { text: content, final });
-            }
-          } else if (role === 'user') {
-            if (content !== lastUser) {
-              lastUser = content;
-              this._emit('user-transcript', { text: content, final });
-            }
-          }
-        });
-
-      } catch (e) {
-        // silently ignore network errors
-      }
-    }, 1500);
-  }
-
-  _stopTranscriptPolling() {
-    if (this._pollInterval) {
-      clearInterval(this._pollInterval);
-      this._pollInterval = null;
-    }
   }
 
   /* ============================================================
      Cleanup
      ============================================================ */
   async _cleanup() {
-    this._stopTranscriptPolling();
     this._stopVolumeMonitor();
     this._pendingChunks.clear();
+    if (this._audioElement) {
+      this._audioElement.srcObject = null;
+      this._audioElement.remove();
+      this._audioElement = null;
+    }
 
     if (this._localTrack) {
       this._localTrack.stop();
@@ -784,7 +627,6 @@ class CityHealthAgora {
       this._client = null;
     }
 
-    this._agentId     = null;
     this._agentUid    = null;
     this._connected   = false;
     this._micMuted    = false;
@@ -795,15 +637,20 @@ class CityHealthAgora {
   /* ============================================================
      Fetch helper with timeout
      ============================================================ */
-  async _fetchJSON(url, options = {}) {
+  async _post(path, body) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     try {
-      const res = await fetch(url, { ...options, signal: controller.signal });
+      const res = await fetch(this._cfg.SERVER_URL + path, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', 'X-CityHealth-Request': '1' },
+        body: JSON.stringify(body), keepalive: path === '/api/agent/stop',
+      });
       clearTimeout(timer);
       if (!res.ok) {
-        const body = await res.text().catch(() => '');
-        throw new Error(`HTTP ${res.status}: ${body || res.statusText}`);
+        const error = new Error('Voice request failed.');
+        error.status = res.status;
+        throw error;
       }
       return await res.json();
     } finally {
