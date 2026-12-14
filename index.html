@@ -35,7 +35,7 @@
   </header>
 
   <dialog id="cityhealthSignIn" class="ch-auth-dialog site-dialog" aria-labelledby="cityhealthSignInTitle">
-    <form id="cityhealthSignInForm">
+    <form id="cityhealthSignInForm" method="post">
       <div class="site-dialog-icon" aria-hidden="true"><i class="ti ti-lock"></i></div>
       <h2 id="cityhealthSignInTitle">Sign in to CityHealth</h2>
       <p>Use your provisioned patient or doctor account to manage appointments.</p>
@@ -50,7 +50,7 @@
   </dialog>
 
   <dialog id="manualBooking" class="ch-auth-dialog site-dialog site-booking-dialog" aria-labelledby="manualBookingTitle">
-    <form id="manualBookingForm">
+    <form id="manualBookingForm" method="post">
       <h2 id="manualBookingTitle">Book an appointment</h2>
       <label class="site-filter">Time zone <select id="bookingTimezoneSelect"></select></label>
       <div id="bookingSelections" class="site-form-grid">
@@ -233,7 +233,7 @@
       <aside class="site-dash-side">
         <section class="site-card" aria-labelledby="profileTitle">
           <p class="site-kicker">Your account</p><h2 id="profileTitle">Profile</h2><p id="dashboardProfileSummary"></p>
-          <form id="dashboardProfile" hidden>
+          <form id="dashboardProfile" method="post" hidden>
             <p class="site-mrn"><span>Medical record number</span> <strong id="dashboardMrn"></strong></p>
             <label>Display name <input name="name" maxlength="80" required></label>
             <button type="submit" class="btn btn-outline">Save profile</button>
@@ -243,7 +243,7 @@
         <section class="site-card" id="dashboardWhatsApp" aria-labelledby="whatsAppTitle" hidden>
           <h2 id="whatsAppTitle">WhatsApp notifications</h2>
           <p id="whatsAppStatus" role="status"></p>
-          <form id="whatsAppConsent" hidden>
+          <form id="whatsAppConsent" method="post" hidden>
             <label for="whatsAppNumber">WhatsApp number</label>
             <input id="whatsAppNumber" name="number" type="tel" autocomplete="tel" maxlength="16" placeholder="+ country code and number" required>
             <label class="site-whatsapp-check"><input name="optedIn" type="checkbox" required>
@@ -267,7 +267,7 @@
           <h2 id="voiceReminderTitle">AI reminder calls</h2>
           <p id="voiceReminderStatus" role="status"></p>
           <p id="voiceReminderIdentity"></p>
-          <form id="voiceReminderConsent" hidden>
+          <form id="voiceReminderConsent" method="post" hidden>
             <label for="voiceReminderLanguage">Call language</label><select id="voiceReminderLanguage"></select>
             <label class="site-whatsapp-check"><input name="consent" type="checkbox" required>
               I agree to receive automated CityHealth appointment reminder calls at my verified number.
@@ -299,7 +299,7 @@
           <div class="site-card-heading"><h2 id="reminderScheduleTitle">Reminder schedule and attendance</h2>
             <button id="reminderScheduleRefresh" class="btn btn-outline" type="button">Refresh schedule</button>
           </div>
-          <form id="reminderTimeZoneForm" class="site-actions">
+          <form id="reminderTimeZoneForm" method="post" class="site-actions">
             <label for="reminderTimeZone">Quiet-hours time zone</label><select id="reminderTimeZone"></select>
             <button class="btn btn-outline" type="submit">Save calling time zone</button>
           </form>
@@ -315,7 +315,7 @@
     <section class="site-card" aria-labelledby="voiceTestTitle">
       <h1 id="voiceTestTitle">Outbound reminder test</h1>
       <p><a href="/admin/reminders">Reminder scheduler</a></p>
-      <form id="voiceTestLookup">
+      <form id="voiceTestLookup" method="post">
         <label for="voiceTestBooking">Booking ID</label>
         <input id="voiceTestBooking" name="booking" maxlength="21" required autocomplete="off">
         <button class="btn btn-outline" type="submit">Review test call</button>
