@@ -1,6 +1,7 @@
 'use strict';
 
 const { Router } = require('express');
+const { normalizeMobile } = require('../services/mobile');
 const { accountId } = require('../config');
 const { HttpError, asyncRoute, requireRole, validateBody, rateLimit } = require('../middleware/security');
 
@@ -10,9 +11,9 @@ function authRoutes(auth, stopRoom) {
 
   router.post('/login', loginLimit, asyncRoute(async (req, res) => {
     const { username, password } = validateBody(req, ['username', 'password']);
-    if (typeof username !== 'string' || !accountId.test(username) ||
+    if (typeof username !== 'string' || (!accountId.test(username) && !normalizeMobile(username)) ||
         typeof password !== 'string' || !password || password.length > 256) {
-      throw new HttpError(400, 'Enter a valid username and password.');
+      throw new HttpError(400, 'Enter a valid mobile number or username and password.');
     }
     const user = await auth.login(req, res, username, password);
     if (req.session) await Promise.allSettled([...req.session.rooms.values()].map(stopRoom));

@@ -66,6 +66,7 @@
     listViewKey = undefined;
     if (!user && !message) return;
     user = null;
+    window.CityHealthMobile?.show(false);
     window.CityHealthWhatsApp?.show(false);
     window.CityHealthReminder?.show(false);
     window.CityHealthSchedule?.show(false);
@@ -313,8 +314,11 @@
       }
       user = signedIn;
       const doctorView = user.role === 'doctor';
-      window.CityHealthWhatsApp?.show(!doctorView);
-      window.CityHealthReminder?.show(!doctorView);
+      window.CityHealthMobile?.show(!doctorView);
+      const contact = !doctorView && await window.CityHealthMobile?.refresh();
+      if (user?.id !== signedIn.id) return;
+      window.CityHealthWhatsApp?.show(!doctorView && !contact?.registeredMobile);
+      window.CityHealthReminder?.show(!doctorView && !contact?.registeredMobile);
       window.CityHealthSchedule?.show(!doctorView);
       byId('dashboardRole').textContent = doctorView ? 'Doctor dashboard' : 'Patient dashboard';
       byId('dashboardTitle').textContent = 'Welcome, ' + user.displayName;
@@ -380,6 +384,7 @@
       if (!user) return;
       profile.elements.name.value = patient.name;
       byId('dashboardProfileSummary').textContent = patient.name;
+      void window.CityHealthMobile?.refresh();
       byId('dashboardTitle').textContent = 'Welcome, ' + patient.name;
       feedback.textContent = 'Profile saved.';
     } catch (error) {

@@ -41,9 +41,37 @@ printf '%s' "$cityhealth_admin_password" | npm run db -- bootstrap-admin my-admi
 unset cityhealth_admin_password
 ```
 
-Administrators provision users via `POST /api/admin/accounts` and enable or disable accounts via `POST /api/admin/accounts/:id/active`. Doctor provisioning requires a specialty ID from `GET /api/specialties`. There is no public registration. Passwords are stored as scrypt hashes. Users can change their own password through `POST /api/auth/password` after verifying their current password. Account disabling and password changes revoke sessions. Local operator commands and account APIs use the same database.
+Administrators provision users via `POST /api/admin/accounts` and enable or disable accounts via `POST /api/admin/accounts/:id/active`. Doctor provisioning requires a specialty ID from `GET /api/specialties`. Verified patient self-registration uses the mobile workflow below. Passwords are stored as scrypt hashes. Users can change their own password through `POST /api/auth/password` after verifying their current password. Account disabling and password changes revoke sessions. Local operator commands and account APIs use the same database.
 
 A patient can update their display name and view their own MRN through the authenticated profile API. An MRN is generated once and belongs to the persistent patient identity. It never appears in bookings, public URLs, audit events, or messaging templates. Administrators manage accounts and schedules without clinical record access.
+
+### Patient accounts, mobile verification and notification consent
+
+**Create account** opens patient registration from the homepage or sign-in dialog. Enter a name, international mobile number, and matching passwords of at least 16 characters. The default country code is +91. Gender and the two notification preferences are optional. A date of birth is unnecessary for the current patient record. Acknowledging the demo terms and privacy notice is required. Account activation, the patient record, and the internal MRN commit together after mobile verification.
+
+Sign in with the verified mobile number including its country code, or with an existing username. Legacy patient, doctor, and administrator credentials remain valid. Enter the current password in the patient dashboard to link or change the account mobile. The old destination remains in place until the new number is verified. Successful verification of a change withdraws consent for the previous destination and revokes existing sessions. **Forgot password?** starts a code challenge sent to the verified account mobile and revokes all sessions after a successful reset. Registration, linking, and recovery do not collect email.
+
+| API | Purpose |
+|---|---|
+| `GET /api/auth/mobile` | Mobile verification availability and current acknowledgement and consent versions |
+| `POST /api/auth/register/start`, `POST /api/auth/register/verify` | Start a patient registration and verify ownership before activating the account |
+| `POST /api/auth/recovery/start`, `POST /api/auth/recovery/verify` | Begin recovery and set the new password after verifying the challenge |
+| `GET /api/patients/me/contact` | Patient-only profile with masked mobile, independent consent, channel status and available history |
+| `POST /api/patients/me/contact/start`, `POST /api/patients/me/contact/verify` | Reauthenticate and prove ownership of a new account mobile |
+| `POST /api/patients/me/contact/consent` | Grant or withdraw the specified channel's consent |
+| `GET /api/patients/me/notification-readiness` | Patient-only booking readiness flags without identity or contact details |
+
+Requests that begin verification return an opaque challenge ID and expiration. The recipient's code is entered in the website, never in HealthBook AI. Challenges are purpose-bound, expire after ten minutes, accept at most five guesses, and enforce a one-minute resend delay and per-destination rate limits. Contact changes also bind to the authenticated session and account version. Codes are generated randomly and stored as keyed digests. The existing request origin checks, login throttling and server-side session controls apply.
+
+Migration `008-verified-mobile.sql` adds the encrypted account destination and unique keyed lookup to the existing WhatsApp contact row. The account mobile survives notification withdrawal. Channel-specific verification and consent remain in the existing WhatsApp and voice structures. Consent audit records include the applicable version, timestamp and keyed destination. WhatsApp STOP continues to withdraw WhatsApp consent, and WhatsApp delivery still requires its separate Phase 6 verification. Outbound voice uses the verified account mobile when present and retains the existing legacy verified-contact workflow. Each channel's consent can be withdrawn independently. The existing dashboard time zone selector applies to notification history and appointments. Appointment booking works with both preferences off.
+
+#### Verification provider and local testing
+
+Account-mobile verification defaults to off. No production account verification or recovery transport is configured. The Phase 6 inbound WhatsApp challenge authorizes that notification channel and is unsuitable as a public password recovery service. A production rollout needs a separately provisioned SMS verification service or WhatsApp authentication-template service and an implemented transport. Twilio Verify documents SMS and WhatsApp verification. Vobiz documents WhatsApp authentication templates as a separate capability from its SIP trunk. The current CityHealth Vobiz adapter uses appointment Utility templates. A WhatsApp rollout needs an approved authentication template and authorization to use the clinic's business sender. [Twilio Verify API](https://www.twilio.com/docs/verify/api) · [Twilio WhatsApp verification setup](https://www.twilio.com/docs/verify/whatsapp) · [Vobiz WhatsApp authentication templates](https://staging.vobiz.ai/products/whatsapp-overview/)
+
+For a local synthetic run, create an owner-only test directory containing a separate `synthetic-mobile.sqlite` file and a `codes` directory with mode `0700`. Use an isolated copy of the synthetic database or start with an empty file. Set `CITYHEALTH_DATABASE_PATH` to the snapshot, `CITYHEALTH_MOBILE_VERIFICATION=synthetic`, and `CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX` to the absolute codes directory. Provide a separate 32-byte hex value for `CITYHEALTH_WHATSAPP_DATA_KEY` in the test process. Use loopback origins and a test port. If a snapshot already contains encrypted contact data, keep that snapshot's key or use an empty test database. Keep WhatsApp delivery, outbound calling, scribe and reminder scheduling disabled.
+
+Use numbers in the reserved test range `+12025550100` through `+12025550199`. The fixture writes the randomly generated code in an owner-only file named by the opaque challenge ID. A local test runner reads it directly. The website and logs never return it. Delete the temporary snapshot and outbox after testing. Production and non-loopback configurations reject synthetic mode, and synthetic verified destinations cannot receive live notifications.
 
 ### Synthetic demo and Phase 1 migration
 

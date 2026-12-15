@@ -14,7 +14,7 @@ async function hashPassword(password, salt = randomBytes(16).toString('hex')) {
   return salt + ':' + key.toString('hex');
 }
 
-function createAuth({ accounts, secureCookie, clock = Date.now, onRevoke = () => {} }) {
+function createAuth({ accounts, secureCookie, resolveLogin = username => accounts.byUsername(username), clock = Date.now, onRevoke = () => {} }) {
   const sessions = new Map();
   const cookieName = secureCookie ? '__Host-cityhealth' : 'cityhealth';
   const cookieOptions = { httpOnly: true, secure: secureCookie, sameSite: 'strict', path: '/' };
@@ -63,7 +63,7 @@ function createAuth({ accounts, secureCookie, clock = Date.now, onRevoke = () =>
   const publicUser = user => ({ id: user.id, role: user.role, displayName: user.displayName });
 
   async function login(req, res, username, password) {
-    const account = accounts.byUsername(username);
+    const account = resolveLogin(username);
     const verified = await withHashLimit(() => matches(account, password));
     const current = account && accounts.byId(account.id);
     if (!verified || !current?.active || account.version !== current.version) {
@@ -89,6 +89,15 @@ function createAuth({ accounts, secureCookie, clock = Date.now, onRevoke = () =>
     for (const session of sessions.values()) if (session.user.id === id) remove(session);
   }
 
+  async function reauthenticate(session, password) {
+    const account = accounts.byId(session.user.id);
+    if (!await withHashLimit(() => matches(account, password))) throw new HttpError(400, 'Invalid current password.');
+    const current = accounts.byId(session.user.id);
+    if (session.revoked || !current?.active || current.version !== session.user.version) {
+      throw new HttpError(401, 'Sign in to continue.');
+    }
+  }
+
   function changePassword(session, currentPassword, newPassword) {
     return withHashLimit(async () => {
       const account = accounts.byId(session.user.id);
@@ -100,7 +109,7 @@ function createAuth({ accounts, secureCookie, clock = Date.now, onRevoke = () =>
     });
   }
 
-  return { read, login, logout, publicUser, revokeUser, changePassword,
+  return { read, login, logout, publicUser, revokeUser, changePassword, reauthenticate,
     provisionPassword: password => withHashLimit(() => hashPassword(password)) };
 }
 

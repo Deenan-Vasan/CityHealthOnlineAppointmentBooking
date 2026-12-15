@@ -179,3 +179,12 @@ body { background: var(--site-paper); color: var(--site-navy); font-family: var(
 #reminderTimeZoneForm { margin-block: 1rem; }
 .reminder-summary { margin-block: .65rem; }
 .reminder-summary ul { padding-inline-start: 1.25rem; }
+
+#mobileAccountDialog { max-height: calc(100dvh - 2rem); overflow: auto; }
+#mobileAccountDialog [hidden], #mobileContactPanel [hidden] { display: none; }
+#mobileAccountDialog .site-whatsapp-check { display: flex; align-items: flex-start; }
+#mobileAccountDialog .site-whatsapp-check input { width: auto; margin-top: .25rem; }
+.site-mobile-options { display: grid; gap: .5rem; padding: .75rem; border: 1px solid #cfdae7; border-radius: .5rem; }
+.site-mobile-channel { display: grid; gap: .5rem; padding: .75rem 0; border-top: 1px solid #cfdae7; }
+.site-mobile-channel h3, .site-mobile-channel p { margin: 0; }
+.site-mobile-channel button { justify-self: start; }

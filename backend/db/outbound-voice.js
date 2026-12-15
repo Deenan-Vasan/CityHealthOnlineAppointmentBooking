@@ -26,9 +26,9 @@ function outboundRepository(db, clock, avatarUid) {
     if (rank !== -1 && progression.indexOf(state) > rank) change(call.id, state);
   }
 
-  function audit(patient, actor, id, action) {
-    db.run('INSERT INTO outbound_voice_audit(patient_id,actor_id,call_id,action,happened_at) VALUES(?,?,?,?,?)',
-      patient, actor, id, action, clock());
+  function audit(patient, actor, id, action, consentVersion = null, destinationHash = null) {
+    db.run(`INSERT INTO outbound_voice_audit(patient_id,actor_id,call_id,action,happened_at,consent_version,destination_hash)
+      VALUES(?,?,?,?,?,?,?)`, patient, actor, id, action, clock(), consentVersion, destinationHash);
   }
 
   function stop(id) {
@@ -51,7 +51,8 @@ function outboundRepository(db, clock, avatarUid) {
       stop(call.id);
       if (call.status === 'queued') change(call.id, 'cancelled', on ? null : 'opted_out');
     }
-    audit(patient, patient, null, on ? 'consent_granted' : 'consent_withdrawn');
+    audit(patient, patient, null, on ? 'consent_granted' : 'consent_withdrawn',
+      on ? policy : current.consent_version, on ? target.hash : current.destination_hash);
   }
 
   function queue(appointment, target, preferences, kind, key, actor, dueAt, dryRun, expiresAt = Infinity) {

@@ -7,6 +7,8 @@ const { HttpError, rateLimit, errors } = require('./middleware/security');
 const { createAuth } = require('./services/auth');
 const { createRtcService } = require('./services/rtc');
 const { createAgentService } = require('./services/agent');
+const { createMobile } = require('./services/mobile');
+const { mobileRoutes } = require('./routes/mobile');
 const { authRoutes } = require('./routes/auth');
 const { clinicRoutes } = require('./routes/clinic');
 const { createStore } = require('./db/store');
@@ -29,10 +31,10 @@ const { reminderRoutes } = require('./routes/reminders');
 const root = path.resolve(__dirname, '..');
 const assets = [
   'index.html', 'css/styles.css', 'css/booking.css', 'css/portal.css', 'css/consultation.css', 'css/clinical.css', 'assets/cityhealth-consultation.jpg',
-  'js/config.js', 'js/auth.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation-rtc.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js', 'js/scribe-live.js', 'js/clinical.js', 'js/whatsapp.js', 'js/outbound-voice.js', 'js/reminder-schedule.js',
+  'js/config.js', 'js/auth.js', 'js/mobile.js', 'js/agora.js', 'js/app.js', 'js/booking.js', 'js/appointments.js', 'js/consultation-rtc.js', 'js/consultation.js', 'js/time.js', 'js/portal.js', 'js/dashboard.js', 'js/scribe-live.js', 'js/clinical.js', 'js/whatsapp.js', 'js/outbound-voice.js', 'js/reminder-schedule.js',
 ];
 
-function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappTransport, outboundTransport, logger = console, clock = Date.now,
+function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTransport, whatsappTransport, outboundTransport, logger = console, clock = Date.now,
   store = createStore({ clock, developmentAccounts: config.accounts }),
 }) {
   const app = express();
@@ -50,15 +52,20 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
   const scheduling = reminderRepository(db, clock, config.reminders);
   const whatsapp = createWhatsApp({ db, appointments, config: config.whatsapp, transport: whatsappTransport, clock, logger, scheduling });
   app.locals.whatsapp = whatsapp;
-  const outbound = createOutboundVoice({ db, appointments, contacts: whatsapp.repo, rtc, agora: config.agora,
+  const mobile = createMobile({ db, accounts, contacts: whatsapp.repo,
+    config: config.mobile || { mode: 'off', key: config.whatsapp.key }, whatsappPolicy: config.whatsapp.policy,
+    clock, adapter: mobileAdapter });
+  app.locals.mobile = mobile;
+  const outbound = createOutboundVoice({ db, appointments, contacts: whatsapp.repo, registeredDestination: mobile.destination, rtc, agora: config.agora,
     config: config.outboundVoice, transport: outboundTransport, clock, logger, scheduling });
+  mobile.setOutbound(outbound);
   app.locals.outboundVoice = outbound;
   const reminders = createReminders({ db, repo: scheduling, clock, config: config.reminders, whatsapp, voice: outbound,
     whatsappConfig: config.whatsapp, voiceConfig: config.outboundVoice });
   app.locals.reminders = reminders;
   const agent = createAgentService({ config: config.agora, rtc, transport, clock, appointments, db, logger });
   app.locals.voiceAgent = agent;
-  const auth = createAuth({ ...config, accounts, clock, onRevoke: session => {
+  const auth = createAuth({ ...config, accounts, clock, resolveLogin: mobile.resolveLogin, onRevoke: session => {
     consultations.revokeSession(session);
     for (const room of session.rooms.values()) agent.stopRoom(room).catch(() => {});
     if (stt) Promise.resolve().then(() => scribe.tick()).catch(() => logger.warn('CityHealth scribe reconciliation will be retried.'));
@@ -124,6 +131,7 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
   api.use(auth.read);
   api.use(whatsappRoutes(whatsapp, config.whatsapp), outboundVoiceRoutes(outbound), reminderRoutes(reminders));
   api.use('/auth', authRoutes(auth, agent.stopRoom));
+  api.use(mobileRoutes(mobile, auth));
   api.use(accountRoutes({ accounts, auth }), appointmentRoutes({ appointments, consultations, scribe, clock }), clinicalRoutes(scribe));
   api.use(clinicRoutes({ accounts, appointments, clock }), voiceRoutes({
     rtc, agent, appointments, prepareConsultation: consultations.prepare, clock,

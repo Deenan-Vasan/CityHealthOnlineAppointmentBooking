@@ -38,12 +38,17 @@ if (require.main === module) {
     const maintenance = setInterval(reconcile, 3000).unref();
     const notifications = setInterval(notify, 3000).unref();
     const calls = setInterval(reminderCalls, 2000).unref();
+    const mobileMaintenance = setInterval(() => {
+      try { app.locals.mobile.purge(); }
+      catch { console.warn('CityHealth mobile verification maintenance will be retried.'); }
+    }, 60_000).unref();
     const scheduler = setInterval(scheduleReminders, config.reminders.interval).unref();
     server.on('close', () => {
       clearInterval(maintenance);
       clearInterval(notifications);
       clearInterval(calls);
       clearInterval(scheduler);
+      clearInterval(mobileMaintenance);
     });
   } catch {
     console.error('CityHealth configuration is invalid. Check the setup in README.md.');

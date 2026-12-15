@@ -22,6 +22,8 @@ window.CityHealthAuth = (() => {
       if (response.status === 401 && path !== '/auth/login') showAccount(null);
       const error = new Error('CityHealth request failed.');
       error.status = response.status;
+      const payload = await response.json().catch(() => null);
+      error.feedback = payload?.error;
       throw error;
     }
     return response.status === 204 ? null : response.json();
@@ -77,7 +79,7 @@ window.CityHealthAuth = (() => {
           showAccount(user);
           dialog.close();
         } catch (error) {
-          feedback.textContent = error.status === 401 ? 'Invalid username or password.' :
+          feedback.textContent = error.status === 401 ? 'Invalid mobile number, username or password.' :
             error.status === 429 ? 'Too many attempts. Try again later.' : 'Sign-in is unavailable. Try again.';
         } finally {
           form.elements.password.value = '';
@@ -132,5 +134,5 @@ window.CityHealthAuth = (() => {
   });
   currentUser().catch(() => {});
 
-  return { patient, ensureUser, request, currentUser, displayedUser: () => displayedUser };
+  return { patient, signIn, ensureUser, request, currentUser, displayedUser: () => displayedUser };
 })();

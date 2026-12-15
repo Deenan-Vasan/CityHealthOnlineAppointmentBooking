@@ -38,15 +38,64 @@
     <form id="cityhealthSignInForm" method="post">
       <div class="site-dialog-icon" aria-hidden="true"><i class="ti ti-lock"></i></div>
       <h2 id="cityhealthSignInTitle">Sign in to CityHealth</h2>
-      <p>Use your provisioned patient or doctor account to manage appointments.</p>
-      <label>Username <input name="username" autocomplete="username" maxlength="64" required autofocus></label>
+      <p>Sign in with your verified mobile number or existing username.</p>
+      <label>Mobile number or username <input name="username" autocomplete="username" maxlength="64" required autofocus></label>
       <label>Password <input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <div class="site-actions">
+        <button type="button" class="btn btn-outline" data-mobile-open="register">Create account</button>
+        <button type="button" class="btn btn-outline" data-mobile-open="recover">Forgot password?</button>
+      </div>
       <p id="cityhealthSignInFeedback" role="alert"></p>
       <div class="ch-auth-actions">
         <button type="button" class="btn btn-outline" id="cityhealthSignInCancel" data-auth-cancel>Cancel</button>
         <button type="submit" class="btn btn-primary">Sign in</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="mobileAccountDialog" class="ch-auth-dialog site-dialog site-booking-dialog" aria-labelledby="mobileAccountTitle">
+    <h2 id="mobileAccountTitle"></h2>
+    <form id="mobileAccountStart" method="post">
+      <div class="site-form-grid">
+        <label data-mobile-field="register">Full name <input name="name" autocomplete="name" maxlength="80" required></label>
+        <label>Mobile number with country code <input name="mobile" type="tel" autocomplete="tel" maxlength="40" value="+91" required></label>
+        <label data-mobile-field="register">Gender (optional)
+          <select name="gender"><option value="">Select</option><option value="woman">Woman</option><option value="man">Man</option>
+            <option value="nonbinary">Nonbinary</option><option value="self_described">Another identity</option>
+            <option value="prefer_not_to_say">Prefer not to say</option></select>
+        </label>
+        <label data-mobile-field="contact">Current password <input name="currentPassword" type="password" autocomplete="current-password" maxlength="256" required></label>
+        <label data-mobile-field="register">Password <input name="password" type="password" autocomplete="new-password" minlength="16" maxlength="256" required></label>
+        <label data-mobile-field="register">Confirm password <input name="confirmPassword" type="password" autocomplete="new-password" minlength="16" maxlength="256" required></label>
+      </div>
+      <fieldset data-mobile-field="register" class="site-mobile-options">
+        <legend>Optional notifications</legend>
+        <label class="site-whatsapp-check"><input type="checkbox" name="whatsapp"> Appointment updates, reminders and generic care updates on WhatsApp</label>
+        <label class="site-whatsapp-check"><input type="checkbox" name="voice"> Automated AI calls about appointment attendance</label>
+      </fieldset>
+      <div data-mobile-field="register">
+        <details><summary>Terms of Service and Privacy Notice</summary>
+          <p>CityHealth is a scheduling demo. Use synthetic information only. The demo does not provide medical care.</p>
+          <p>CityHealth stores your name, account details and appointments to provide access to the demo. Your mobile number is encrypted and used for account access and recovery. Optional notifications use it with your consent. You can withdraw each preference from your dashboard.</p>
+        </details>
+        <label class="site-whatsapp-check"><input type="checkbox" name="terms" required> I acknowledge the Terms of Service and Privacy Notice.</label>
+      </div>
+      <button type="submit" class="btn btn-primary">Request verification code</button>
+    </form>
+    <form id="mobileAccountVerify" method="post" hidden>
+      <label>Verification code <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+      <label data-mobile-field="recover">New password <input name="password" type="password" autocomplete="new-password" minlength="16" maxlength="256" required></label>
+      <label data-mobile-field="recover">Confirm new password <input name="confirmPassword" type="password" autocomplete="new-password" minlength="16" maxlength="256" required></label>
+      <div class="site-actions">
+        <button type="submit" class="btn btn-primary">Verify code</button>
+        <button type="button" class="btn btn-outline" id="mobileResend">Request another code</button>
+      </div>
+    </form>
+    <p id="mobileAccountStatus" role="status"></p>
+    <div class="site-actions">
+      <button type="button" class="btn btn-outline" id="mobileAccountClose">Close</button>
+      <button type="button" class="btn btn-outline" id="mobileAccountSignIn">Sign in</button>
+    </div>
   </dialog>
 
   <dialog id="manualBooking" class="ch-auth-dialog site-dialog site-booking-dialog" aria-labelledby="manualBookingTitle">
@@ -178,6 +227,7 @@
           <p class="site-lede">Find a doctor, choose a time that works for you, and manage your appointments in one place.</p>
           <div class="site-actions">
             <button type="button" class="btn btn-primary" id="manualBookingButton"><i class="ti ti-calendar-plus" aria-hidden="true"></i> Book appointment</button>
+            <button type="button" class="btn btn-outline" data-mobile-open="register">Create account</button>
             <button type="button" class="btn btn-outline" id="openWidgetBtn"><i class="ti ti-microphone" aria-hidden="true"></i> Talk to HealthBook AI</button>
           </div>
         </div>
@@ -239,6 +289,34 @@
             <button type="submit" class="btn btn-outline">Save profile</button>
             <p id="dashboardProfileStatus" role="status"></p>
           </form>
+        </section>
+        <section class="site-card" id="mobileContactPanel" aria-labelledby="mobileContactTitle" hidden>
+          <h2 id="mobileContactTitle">Contact and notification preferences</h2>
+          <p id="mobileContactName"></p>
+          <p id="mobileContactIdentity"></p>
+          <p>Time zone <a id="mobileProfileTimezone" href="#dashboardTimezone"></a></p>
+          <button type="button" class="btn btn-outline" data-mobile-open="contact" id="mobileEdit">Add and verify mobile</button>
+          <div id="mobilePreferences" hidden>
+            <div class="site-mobile-channel">
+              <h3>WhatsApp notifications</h3>
+              <p>Appointment confirmations, reminders, changes, generic care updates and follow-ups.</p>
+              <p id="mobileWhatsAppState"></p>
+              <button class="btn btn-outline" type="button" id="mobileWhatsAppConsent"></button>
+              <button class="btn btn-outline" type="button" id="mobileWhatsAppVerify" hidden>Verify on WhatsApp</button>
+              <p id="mobileWhatsAppCode" hidden>Send <strong></strong> from the registered number. <a target="_blank" rel="noopener noreferrer">Open WhatsApp</a></p>
+              <button class="btn btn-outline" type="button" id="mobileWhatsAppRefresh" hidden>Check verification</button>
+            </div>
+            <div class="site-mobile-channel">
+              <h3>AI reminder calls</h3>
+              <p>Attendance reminders and requests to reschedule or cancel. A call does not change your appointment.</p>
+              <label for="mobileVoiceLanguage">Call language</label>
+              <select id="mobileVoiceLanguage"></select>
+              <p id="mobileVoiceState"></p>
+              <button class="btn btn-outline" type="button" id="mobileVoiceConsent"></button>
+            </div>
+            <details id="mobileNotificationActivity" hidden><summary>Notification history</summary><ul id="mobileNotificationHistory"></ul></details>
+          </div>
+          <p id="mobileContactStatus" role="status"></p>
         </section>
         <section class="site-card" id="dashboardWhatsApp" aria-labelledby="whatsAppTitle" hidden>
           <h2 id="whatsAppTitle">WhatsApp notifications</h2>
@@ -723,6 +801,7 @@
   <!-- CityHealth Agora integration (load order matters) -->
   <script src="/js/config.js"></script>
   <script src="/js/auth.js"></script>
+  <script src="/js/mobile.js"></script>
   <script src="/js/time.js"></script>
   <script src="/js/agora.js"></script>
   <script src="/js/app.js"></script>

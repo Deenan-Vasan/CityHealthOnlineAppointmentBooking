@@ -36,8 +36,12 @@ function createAccountRepository(db, clock = Date.now) {
     return { id, username, displayName, role };
   }
 
-  function create(account, actor = null) {
-    return db.transaction(() => insert(account, actor));
+  function create(account, actor = null, initialize = () => {}) {
+    return db.transaction(() => {
+      const user = insert(account, actor);
+      initialize(user);
+      return user;
+    });
   }
 
   function bootstrapAdministrator(account) {
@@ -92,8 +96,9 @@ function createAccountRepository(db, clock = Date.now) {
     });
   }
 
-  function changePassword(user, password) {
+  function changePassword(user, password, beforeChange = () => {}) {
     db.transaction(() => {
+      beforeChange();
       const result = db.run('UPDATE users SET password_hash=?, auth_version=auth_version+1 WHERE id=? AND active=1 AND auth_version=?',
         password, user.id, user.version);
       if (!result.changes) throw new HttpError(409, 'Account changed. Sign in again.');

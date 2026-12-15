@@ -1,6 +1,7 @@
 'use strict';
 
-const { createCipheriv, createDecipheriv, createHmac, randomBytes } = require('node:crypto');
+const { randomBytes } = require('node:crypto');
+const { contactCrypto } = require('../services/contact-crypto');
 const { phonePattern } = require('../config/whatsapp');
 const { HttpError } = require('../middleware/security');
 
@@ -13,42 +14,32 @@ const reminders = new Set(['reminder', 'join', 'followup']);
 const terminal = ['sent','delivered','read','failed','skipped','superseded','dry_run','unknown'];
 
 function whatsappRepository(db, config, clock) {
-  const hash = (type, value) => createHmac('sha256', config.key).update(type + ':' + value).digest('hex');
+  const crypto = contactCrypto(config.key);
+  const hash = crypto.digest;
   const contact = patient => db.get('SELECT * FROM whatsapp_contacts WHERE patient_id=?', patient);
   const event = id => db.get('SELECT * FROM whatsapp_events WHERE id=?', id);
   const destination = number => hash('destination', number);
-  const verified = row => row?.state === 'verified' && row.policy === config.policy;
+  const verified = row => row?.state === 'verified' && row.policy === config.policy && !row.mobile_synthetic;
   const eligible = (row, item) => verified(row) && row.consent_at <= item.created_at &&
     db.get('SELECT active FROM users WHERE id=?', row.patient_id)?.active === 1;
 
-  function seal(patient, number) {
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', config.key, iv);
-    cipher.setAAD(Buffer.from('whatsapp:' + patient));
-    return Buffer.concat([iv, cipher.update(number, 'utf8'), cipher.final(), cipher.getAuthTag()]).toString('base64');
-  }
+  const seal = (patient, number) => crypto.seal('whatsapp:' + patient, number);
+  const openMobile = row => crypto.open('mobile:' + row.patient_id, row.mobile_sealed);
+  const open = row => row.phone_sealed ? crypto.open('whatsapp:' + row.patient_id, row.phone_sealed) : openMobile(row);
 
-  function open(row) {
-    const data = Buffer.from(row.phone_sealed, 'base64');
-    const decipher = createDecipheriv('aes-256-gcm', config.key, data.subarray(0, 12));
-    decipher.setAAD(Buffer.from('whatsapp:' + row.patient_id));
-    decipher.setAuthTag(data.subarray(-16));
-    return Buffer.concat([decipher.update(data.subarray(12, -16)), decipher.final()]).toString('utf8');
-  }
-
-  function consentHistory(patient, action) {
-    db.run('INSERT INTO whatsapp_consent_history(patient_id,action,policy,occurred_at) VALUES(?,?,?,?)',
-      patient, action, config.policy, clock());
+  function consentHistory(patient, action, row = contact(patient)) {
+    db.run(`INSERT INTO whatsapp_consent_history(patient_id,action,policy,occurred_at,destination_hash)
+      VALUES(?,?,?,?,?)`, patient, action, row.policy, clock(), row.phone_hash);
   }
 
   function profile(patient) {
     const row = contact(patient);
     const active = config.enabled && Boolean(config.key);
-    const number = active && row?.phone_sealed ? open(row) : null;
+    const number = active && row?.phone_hash ? open(row) : null;
     const messages = db.all(`SELECT kind,appointment_id AS bookingId,state,updated_at AS updatedAt
       FROM whatsapp_events WHERE patient_id=? AND created_at>=? AND NOT (state='skipped' AND reason='no_consent')
       AND (destination_hash IS NOT NULL OR EXISTS (SELECT 1 FROM whatsapp_contacts c WHERE c.patient_id=whatsapp_events.patient_id
-        AND c.consent_at<=whatsapp_events.created_at)) ORDER BY id DESC LIMIT 40`, patient, clock() - config.retention * day);
+        AND c.phone_hash IS NOT NULL AND c.consent_at<=whatsapp_events.created_at)) ORDER BY id DESC LIMIT 40`, patient, clock() - config.retention * day);
     const replies = db.all(`SELECT r.action,e.appointment_id AS bookingId,r.occurred_at AS occurredAt
       FROM whatsapp_replies r JOIN whatsapp_events e ON e.id=r.event_id JOIN appointments a ON a.id=e.appointment_id
       WHERE e.patient_id=? AND e.slot_id=a.slot_id AND a.status='scheduled' AND a.starts_at>? AND r.occurred_at>=?
@@ -60,21 +51,27 @@ function whatsappRepository(db, config, clock) {
       canVerify: Boolean(config.webhookReady && phonePattern.test(config.businessPhone || '')), messages, replies };
   }
 
-  function optIn(patient, number, policy) {
+  function setConsent(patient, number, policy) {
     if (policy !== config.policy) throw new HttpError(409, 'The notification policy changed. Refresh and review it.');
     if (typeof number !== 'string' || !phonePattern.test(number)) throw new HttpError(400, 'Enter a valid E.164 WhatsApp number.');
-    db.transaction(() => {
-      const previous = contact(patient);
-      const digest = destination(number);
-      if (previous && previous.phone_hash === digest && previous.policy === policy && previous.state !== 'withdrawn') return;
-      const now = clock();
-      db.run(`INSERT INTO whatsapp_contacts(patient_id,phone_sealed,phone_hash,state,policy,consent_at,updated_at)
-        VALUES(?,?,?,'pending',?,?,?) ON CONFLICT(patient_id) DO UPDATE SET phone_sealed=excluded.phone_sealed,
-        phone_hash=excluded.phone_hash,state='pending',policy=excluded.policy,consent_at=excluded.consent_at,updated_at=excluded.updated_at,
-        verified_at=NULL,challenge_hash=NULL,challenge_until=NULL`, patient, seal(patient, number), digest, policy, now, now);
-      consentHistory(patient, previous?.phone_hash && previous.phone_hash !== digest ? 'destination_changed' : 'opted_in');
-      invalidatePatient(patient, 'contact_changed');
-    });
+    const previous = contact(patient);
+    const digest = destination(number);
+    if (previous?.mobile_hash && previous.mobile_hash !== digest) {
+      throw new HttpError(409, 'Use your verified account mobile or change it in your profile.');
+    }
+    if (previous?.phone_hash === digest && previous.policy === policy && previous.state !== 'withdrawn') return;
+    const now = clock();
+    db.run(`INSERT INTO whatsapp_contacts(patient_id,phone_sealed,phone_hash,state,policy,consent_at,updated_at)
+      VALUES(?,?,?,'pending',?,?,?) ON CONFLICT(patient_id) DO UPDATE SET phone_sealed=excluded.phone_sealed,
+      phone_hash=excluded.phone_hash,state='pending',policy=excluded.policy,consent_at=excluded.consent_at,updated_at=excluded.updated_at,
+      verified_at=NULL,challenge_hash=NULL,challenge_until=NULL`,
+    patient, previous?.mobile_hash ? null : seal(patient, number), digest, policy, now, now);
+    consentHistory(patient, previous?.phone_hash && previous.phone_hash !== digest ? 'destination_changed' : 'opted_in');
+    invalidatePatient(patient, 'contact_changed');
+  }
+
+  function optIn(patient, number, policy) {
+    db.transaction(() => setConsent(patient, number, policy));
     return profile(patient);
   }
 
@@ -88,7 +85,7 @@ function whatsappRepository(db, config, clock) {
     if (!previous || previous.state === 'withdrawn') return;
     db.run(`UPDATE whatsapp_contacts SET state='withdrawn',phone_sealed=NULL,phone_hash=NULL,verified_at=NULL,
       challenge_hash=NULL,challenge_until=NULL,updated_at=? WHERE patient_id=?`, clock(), patient);
-    consentHistory(patient, 'withdrawn');
+    consentHistory(patient, 'withdrawn', previous);
     invalidatePatient(patient, 'withdrawn');
   }
 
@@ -109,7 +106,7 @@ function whatsappRepository(db, config, clock) {
     const code = 'CITYHEALTH VERIFY ' + randomBytes(18).toString('base64url');
     const validUntil = clock() + 10 * 60000;
     const update = db.run(`UPDATE whatsapp_contacts SET challenge_hash=?,challenge_until=?
-      WHERE patient_id=? AND state='pending' AND policy=? AND phone_hash IS NOT NULL`,
+      WHERE patient_id=? AND state='pending' AND policy=? AND phone_hash IS NOT NULL AND mobile_synthetic=0`,
     hash('challenge', code), validUntil, patient, config.policy);
     if (!update.changes) throw new HttpError(409, 'Save a pending WhatsApp number first.');
     return { code, validUntil, link: 'https://wa.me/' + config.businessPhone.slice(1) };
@@ -117,7 +114,7 @@ function whatsappRepository(db, config, clock) {
 
   function confirmPhone(sender, text) {
     if (typeof text !== 'string' || !/^CITYHEALTH VERIFY [a-zA-Z0-9_-]{24}$/.test(text)) return;
-    const row = db.get(`SELECT * FROM whatsapp_contacts WHERE state='pending' AND phone_hash=? AND
+    const row = db.get(`SELECT * FROM whatsapp_contacts WHERE state='pending' AND mobile_synthetic=0 AND phone_hash=? AND
       challenge_hash=? AND challenge_until>? AND policy=?`, sender, hash('challenge', text), clock(), config.policy);
     if (!row || db.get("SELECT 1 FROM whatsapp_contacts WHERE phone_hash=? AND state='verified'", sender) ||
         db.get('SELECT active FROM users WHERE id=?', row.patient_id)?.active !== 1) return;
@@ -254,11 +251,11 @@ function whatsappRepository(db, config, clock) {
   function maintenance() {
     const now = clock();
     db.transaction(() => {
-      const expired = db.all("SELECT patient_id FROM whatsapp_contacts WHERE state='pending' AND updated_at<=?", now - 30 * day);
+      const expired = db.all("SELECT patient_id,policy,phone_hash FROM whatsapp_contacts WHERE state='pending' AND updated_at<=?", now - 30 * day);
       for (const row of expired) {
         db.run(`UPDATE whatsapp_contacts SET state='withdrawn',phone_sealed=NULL,phone_hash=NULL,challenge_hash=NULL,challenge_until=NULL,
           updated_at=? WHERE patient_id=?`, now, row.patient_id);
-        consentHistory(row.patient_id, 'expired');
+        consentHistory(row.patient_id, 'expired', row);
       }
       db.run(`UPDATE whatsapp_contacts SET challenge_hash=NULL,challenge_until=NULL WHERE challenge_until<=?`, now);
       db.run(`UPDATE whatsapp_attempts SET completed_at=?,result='outcome_unknown' WHERE completed_at IS NULL AND started_at<=?`, now, now - 60000);
@@ -284,7 +281,7 @@ function whatsappRepository(db, config, clock) {
   }
 
   const matchesDestination = (phone, expected) => Boolean(config.key && phonePattern.test(phone) && destination(phone) === expected);
-  return { verifiedDestination, matchesDestination, contact, destination, eligible, enqueueScheduledReminder, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent,
+  return { setConsent, clearContact, verifiedDestination, matchesDestination, contact, destination, eligible, enqueueScheduledReminder, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent,
     event, update, startAttempt, finishAttempt, accepted, receipt, button, maintenance };
 }
 

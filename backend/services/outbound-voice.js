@@ -19,7 +19,7 @@ const bearer = (header, expected) => {
   return received.length === legitimate.length && timingSafeEqual(received, legitimate);
 };
 
-function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, transport, clock, logger, scheduling }) {
+function createOutboundVoice({ db, appointments, contacts, registeredDestination, rtc, agora, config, transport, clock, logger, scheduling }) {
   const repo = outboundRepository(db, clock, agora.avatarUid);
   const provider = createOutboundAgora({ agora, config, rtc, transport });
   const working = new Map();
@@ -32,23 +32,33 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
 
   const allowedAt = (time, patient) => callingTime(patient, time, time + 1) === time;
 
-  function profile(patient) {
-    const target = contacts.verifiedDestination(patient);
+  const destination = patient => registeredDestination?.(patient) || contacts.verifiedDestination(patient);
+
+  function setConsent(patient, target, language, enabled) {
+    repo.setConsent(patient, target, config.policy, language || languageDefault, enabled);
+  }
+
+  function notificationStatus(patient) {
+    const target = destination(patient);
     const preference = repo.preference(patient);
     return { enabled: config.enabled && !config.emergencyStop, dryRun: config.dryRun, verifiedNumber: target?.masked ?? null,
       optedIn: Boolean(preference?.enabled && target && preference.destination_hash === target.hash &&
         preference.destination_verified_at === target.verifiedAt && preference.consent_version === config.policy),
       consentAt: preference?.enabled ? preference.changed_at : null, policy: config.policy,
-      language: preference?.language ?? languageDefault, languages: Object.keys(config.languages), calls: repo.history(patient) };
+      language: preference?.language ?? languageDefault, languages: Object.keys(config.languages) };
+  }
+
+  function profile(patient) {
+    return { ...notificationStatus(patient), calls: repo.history(patient) };
   }
 
   function consent(patient, { optedIn, version, language }) {
     if (optedIn === true && (!config.enabled || config.emergencyStop || version !== config.policy ||
         !Object.hasOwn(config.languages, language || ''))) throw new HttpError(409, 'Review the current voice consent and language.');
     db.transaction(() => {
-      const target = optedIn ? contacts.verifiedDestination(patient) : null;
+      const target = optedIn ? destination(patient) : null;
       if (optedIn && !target) throw new HttpError(409, 'Verify your phone number before opting into reminder calls.');
-      repo.setConsent(patient, target, config.policy, language || languageDefault, optedIn);
+      setConsent(patient, target, language, optedIn);
     });
     return profile(patient);
   }
@@ -59,9 +69,9 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
     if (!appointment || appointment.status !== 'scheduled' || appointment.startsAt <= clock()) {
       throw new HttpError(409, 'This appointment is unavailable for reminders.');
     }
-    const target = contacts.verifiedDestination(appointment.patientId);
+    const target = destination(appointment.patientId);
     const preferences = repo.preference(appointment.patientId);
-    if (!target || !preferences?.enabled || preferences.consent_version !== config.policy ||
+    if (!target || (live && target.synthetic) || !preferences?.enabled || preferences.consent_version !== config.policy ||
         target.hash !== preferences.destination_hash || target.verifiedAt !== preferences.destination_verified_at ||
         !Object.hasOwn(config.languages, preferences.language)) {
       throw new HttpError(409, 'Current voice-call consent and a verified destination are required.');
@@ -444,7 +454,7 @@ function createOutboundVoice({ db, appointments, contacts, rtc, agora, config, t
     await Promise.all(pending);
   }
 
-  return { profile, consent, preview, verify, gatewayEvent, callTool, enqueueReminder, enqueueScheduledReminder, eligible, callingTime, tick,
+  return { profile, notificationStatus, consent, setConsent, policy: config.policy, preview, verify, gatewayEvent, callTool, enqueueReminder, enqueueScheduledReminder, eligible, callingTime, tick,
     adminStatus: id => { const item = repo.find(id); return item?.kind === 'test' ? repo.publicCall(item) : null; } };
 }
 
