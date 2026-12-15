@@ -38,7 +38,7 @@ test('migration 005 upgrades and backfills a Phase 7 database once', () => {
     for (let opening = 0; opening < 2; opening++) {
       const upgraded = openDatabase(filename);
       try {
-        assert.equal(upgraded.get('PRAGMA user_version').user_version, 6);
+        assert.equal(upgraded.get('PRAGMA user_version').user_version, 7);
         assert.equal(upgraded.get('SELECT count(*) AS n FROM reminder_revisions WHERE booking_id=? AND active=1', 'fixture').n, 1);
         assert.equal(upgraded.get('SELECT follow_up_from FROM appointments WHERE id=?', 'fixture').follow_up_from, null);
         assert.equal(upgraded.all('PRAGMA foreign_key_check').length, 0);
@@ -62,7 +62,7 @@ test('booking produces one durable revision and each default timed reminder once
   ]);
   assert.equal(new Set(jobs.map(job => job.event_key)).size, 3);
   assert.equal(f.eventFor(f.appointment.id, 'confirmation').state, 'queued');
-  assert.equal(f.store.db.get('PRAGMA user_version').user_version, 6);
+  assert.equal(f.store.db.get('PRAGMA user_version').user_version, 7);
 });
 
 test('configurable offsets are ordered and remain duration-based across daylight saving shifts', async t => {

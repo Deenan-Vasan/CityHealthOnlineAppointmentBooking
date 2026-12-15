@@ -20,6 +20,12 @@
   let viewedId;
   let listRevision = 0;
   let detailsRevision = 0;
+  let listRequest;
+  let listQueued = false;
+  let pollTimer;
+  let displayedDetails;
+  let detailsLoading = false;
+  let listViewKey;
 
   const endpoint = id => '/appointments/' + encodeURIComponent(id);
   function button(label, action, primary = false) {
@@ -57,12 +63,14 @@
     listRevision++;
     detailsRevision++;
     records = [];
+    listViewKey = undefined;
     if (!user && !message) return;
     user = null;
     window.CityHealthWhatsApp?.show(false);
     window.CityHealthReminder?.show(false);
     window.CityHealthSchedule?.show(false);
     viewedId = null;
+    clearTimeout(pollTimer);
     upcoming.replaceChildren();
     today.replaceChildren();
     past.replaceChildren();
@@ -136,16 +144,50 @@
     fill(past, records.filter(item => !represented.has(item.id) && !active(item)), 'No appointment history yet.');
   }
 
-  async function refresh() {
-    if (!user) return;
+  function scheduleRefresh() {
+    clearTimeout(pollTimer);
+    if (user && !document.hidden) pollTimer = setTimeout(() => refresh(true), 8000);
+  }
+
+  function refresh(background = false) {
+    if (!user || document.hidden) return;
+    if (listRequest) {
+      if (background !== true) listQueued = true;
+      return listRequest;
+    }
+    clearTimeout(pollTimer);
+    listRequest = loadAppointments(background === true).finally(() => {
+      listRequest = null;
+      if (listQueued) {
+        listQueued = false;
+        refresh(true);
+      } else scheduleRefresh();
+    });
+    return listRequest;
+  }
+
+  async function loadAppointments(background) {
     const sequence = ++listRevision;
-    status.textContent = 'Loading appointments…';
+    if (!background) status.textContent = 'Loading appointments…';
     try {
       const { appointments } = await auth.request('/appointments');
       if (sequence !== listRevision || !user) return;
       records = appointments;
-      status.textContent = '';
-      render();
+      if (!background) status.textContent = '';
+      const day = time.localDay(Date.now());
+      const viewKey = JSON.stringify([day, ...records.map(item => [item.id, item.startsAt,
+        item.endsAt > Date.now(), item.status, item.documentation, item.followUpFor, item.specialty,
+        item.doctorName, item.patientName, appointmentStatus(item), item.consultation?.canJoin])]);
+      if (viewKey !== listViewKey) {
+        listViewKey = viewKey;
+        render();
+      }
+      const updated = details.open && records.find(item => item.id === viewedId);
+      if (updated && displayedDetails && !detailsLoading && (
+        displayedDetails.startsAt !== updated.startsAt || displayedDetails.status !== updated.status ||
+        displayedDetails.slotId !== updated.slotId || displayedDetails.documentation !== updated.documentation ||
+        displayedDetails.consultation?.status !== updated.consultation?.status
+      )) void openDetails(updated.id);
     } catch (error) {
       if (sequence !== listRevision) return;
       if (error.status === 401 || error.status === 403) wipe();
@@ -240,6 +282,7 @@
   async function openDetails(id) {
     if (!user) return;
     const sequence = ++detailsRevision;
+    detailsLoading = true;
     viewedId = id;
     facts.replaceChildren();
     detailActions.replaceChildren();
@@ -248,6 +291,7 @@
     try {
       const { appointment, history } = await auth.request(endpoint(id));
       if (sequence !== detailsRevision || !user || !details.open) return;
+      displayedDetails = appointment;
       detailStatus.textContent = '';
       addFacts(appointment, history);
       detailControls(appointment);
@@ -255,6 +299,8 @@
       if (sequence !== detailsRevision) return;
       if (error.status === 401 || error.status === 403) wipe();
       else detailStatus.textContent = 'These appointment details are unavailable.';
+    } finally {
+      if (sequence === detailsRevision) detailsLoading = false;
     }
   }
 
@@ -307,6 +353,8 @@
   details.addEventListener('close', () => {
     detailsRevision++;
     viewedId = null;
+    displayedDetails = null;
+    detailsLoading = false;
     facts.replaceChildren();
     detailActions.replaceChildren();
   });
@@ -316,6 +364,10 @@
   });
   window.addEventListener('cityhealth-time-zone', render);
   window.addEventListener('cityhealth-appointments-changed', refresh);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(pollTimer);
+    else refresh(true);
+  });
   window.addEventListener('cityhealth-session', event => { if (!event.detail && user) wipe(); });
   window.addEventListener('pageshow', event => {
     if (event.persisted) { wipe(); initialize(); }

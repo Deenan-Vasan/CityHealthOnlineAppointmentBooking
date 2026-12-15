@@ -4,13 +4,21 @@ const { Router } = require('express');
 const { HttpError, asyncRoute, requireRole, validateBody, rateLimit } = require('../middleware/security');
 const { bookingTimeZone } = require('../services/booking-time');
 const { accountId } = require('../config');
+const { createVoiceBooking } = require('../services/voice-booking');
 
-function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
+function voiceRoutes({ rtc, agent, appointments, prepareConsultation, clock, appId, voiceEnabled }) {
   const router = Router();
   const patient = requireRole('patient');
   const voiceLimit = rateLimit(30, 60 * 1000, req => req.session.user.id);
   const roomIdPattern = /^[a-f0-9]{32}$/;
+  const proposalPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const voiceBooking = createVoiceBooking({ appointments, prepareConsultation, agent, clock });
   const flows = ['widget', 'booking'];
+
+  function checkedProposalId(id) {
+    if (typeof id !== 'string' || !proposalPattern.test(id)) throw new HttpError(400, 'Invalid appointment review.');
+    return id;
+  }
 
   function getRoom(session, id, allowClosed = false) {
     if (typeof id !== 'string' || !roomIdPattern.test(id)) throw new HttpError(400, 'Invalid voice session.');
@@ -89,8 +97,11 @@ function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
     const { roomId, timeZone } = validateBody(req, ['roomId', 'timeZone']);
     const room = bookingRoom(req.session, roomId);
     const zone = bookingTimeZone(timeZone);
+    room.proposal = null;
     room.updatingTime = true;
     try {
+      await room.reviewOperation?.catch(() => {});
+      if (room.closed) throw new HttpError(409, 'This voice session has ended.');
       const availabilityVersion = await agent.updateBookingTime(room, req.session.user.id, zone);
       if (room.closed) throw new HttpError(409, 'This voice session has ended.');
       res.json({ timeZone: zone, availabilityVersion, localDate: room.schedule.current.localDate });
@@ -121,6 +132,60 @@ function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
     const room = bookingRoom(req.session, roomId);
     if (availabilityVersion !== room.schedule.version) throw new HttpError(409, 'The booking time zone has changed.');
     res.json(agent.bookingSelection(room, doctorId, slotId, startsAt, req.session.user.id));
+  });
+
+  router.post('/agent/booking-review', patient, voiceLimit, asyncRoute(async (req, res) => {
+    const { roomId, doctorId, slotId, startsAt, availabilityVersion } = validateBody(req,
+      ['roomId', 'doctorId', 'slotId', 'startsAt', 'availabilityVersion']);
+    const room = bookingRoom(req.session, roomId);
+    if (availabilityVersion !== room.schedule.version || room.reviewOperation) {
+      throw new HttpError(409, 'The appointment availability has changed. Choose a current time.');
+    }
+    const review = voiceBooking.review(room, req.session.user, { doctorId, slotId, startsAt });
+    room.reviewOperation = review;
+    try { res.status(201).json({ proposal: await review }); }
+    finally { room.reviewOperation = null; }
+  }));
+
+  router.post('/agent/booking-decline', patient, voiceLimit, (req, res) => {
+    const { roomId, proposalId } = validateBody(req, ['roomId', 'proposalId']);
+    const room = bookingRoom(req.session, roomId);
+    if (room.proposal?.id === checkedProposalId(proposalId)) room.proposal = null;
+    res.json({ success: true });
+  });
+
+  router.post('/agent/booking-confirm', patient, voiceLimit, asyncRoute(async (req, res) => {
+    const { roomId, proposalId, method, command } = validateBody(req, ['roomId', 'proposalId', 'method', 'command']);
+    const room = bookingRoom(req.session, roomId);
+    if (!((method === 'voice' && command === 'confirm this appointment') ||
+          (method === 'button' && command === undefined))) {
+      throw new HttpError(400, 'Explicit appointment confirmation is required.');
+    }
+    try {
+      res.json(await voiceBooking.confirm(room, req.session.user, checkedProposalId(proposalId)));
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      res.status(409).json({ error: error.message, timeZone: room.timeZone,
+        availabilityVersion: room.schedule.version, localDate: room.schedule.current.localDate });
+    }
+  }));
+
+  router.get('/agent/booking-result/:proposalId', patient, voiceLimit, (req, res) => {
+    const appointment = appointments.voiceBooking(req.session.user, checkedProposalId(req.params.proposalId));
+    if (!appointment) throw new HttpError(404, 'No reservation was found for this review.');
+    res.json({ appointment });
+  });
+
+  router.post('/agent/booking-reconcile', patient, voiceLimit, (req, res) => {
+    const { roomId, proposalId } = validateBody(req, ['roomId', 'proposalId']);
+    if (typeof roomId !== 'string' || !roomIdPattern.test(roomId)) throw new HttpError(400, 'Invalid voice session.');
+    const id = checkedProposalId(proposalId);
+    const appointment = appointments.voiceBooking(req.session.user, id);
+    // Confirmation commits or rolls back synchronously before any upstream speech.
+    // Once read here, fence a late confirmation of an uncommitted proposal.
+    const room = req.session.rooms.get(roomId);
+    if (!appointment && room?.proposal?.id === id) room.proposal = null;
+    res.json({ appointment: appointment ?? null });
   });
 
   router.post('/agent/stop', patient, voiceLimit, asyncRoute(async (req, res) => {

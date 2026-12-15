@@ -126,7 +126,8 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
   api.use('/auth', authRoutes(auth, agent.stopRoom));
   api.use(accountRoutes({ accounts, auth }), appointmentRoutes({ appointments, consultations, scribe, clock }), clinicalRoutes(scribe));
   api.use(clinicRoutes({ accounts, appointments, clock }), voiceRoutes({
-    rtc, agent, clock, appId: config.agora.appId, voiceEnabled: config.agora.enabled,
+    rtc, agent, appointments, prepareConsultation: consultations.prepare, clock,
+    appId: config.agora.appId, voiceEnabled: config.agora.enabled,
   }));
   api.get('/health', (_req, res) => res.json({ status: 'ok' }));
   api.get('/config', (_req, res) => res.json({

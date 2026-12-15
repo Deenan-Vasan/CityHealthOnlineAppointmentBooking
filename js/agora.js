@@ -210,12 +210,26 @@ class CityHealthAgora {
     return window.CityHealthAuth.request('/agent/booking-slots?' + query);
   }
 
-  bookingSelection({ doctor_id, slot_id, starts_at, availability_version }) {
-    return this._post('/api/agent/booking-selection', {
+  bookingReview({ doctor_id, slot_id, starts_at, availability_version }) {
+    return this._post('/api/agent/booking-review', {
       roomId: this._roomId, doctorId: doctor_id, slotId: slot_id, startsAt: starts_at,
       availabilityVersion: availability_version,
     });
   }
+
+  bookingDecline(proposalId) {
+    return this._post('/api/agent/booking-decline', { roomId: this._roomId, proposalId });
+  }
+
+  bookingConfirm(proposalId, method, command) {
+    return this._post('/api/agent/booking-confirm', { roomId: this._roomId, proposalId, method, command });
+  }
+
+  bookingReconcile(proposalId) {
+    return this._post('/api/agent/booking-reconcile', { roomId: this._roomId, proposalId });
+  }
+
+  get remoteSpeechAudible() { return (this._remoteTrack?.getVolumeLevel() ?? 0) > 0.01; }
 
   async updateBookingTime(timeZone) {
     this._bookingTimePending = true;
@@ -224,6 +238,10 @@ class CityHealthAgora {
     await this._localTrack?.setMuted(true);
     const context = await this._post('/api/agent/booking-time', { roomId: this._roomId, timeZone });
     if (this._cancelled) return;
+    this.applyBookingTime(context);
+  }
+
+  applyBookingTime(context) {
     this.bookingZone = context.timeZone;
     this.availabilityVersion = context.availabilityVersion;
     this.bookingLocalDate = context.localDate;
@@ -699,7 +717,7 @@ class CityHealthAgora {
     const starting = path === '/api/agent/start';
     if (starting) this._startupRequest = controller;
     const timeout = starting ? (this._cfg.AGENT_START_TIMEOUT_MS ?? 60000) + 25000 :
-      path === '/api/agent/booking-time' ? 25000 : 15000;
+      ['/api/agent/booking-time', '/api/agent/booking-review', '/api/agent/booking-confirm'].includes(path) ? 35000 : 15000;
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
       const res = await fetch(this._cfg.SERVER_URL + path, {
@@ -710,6 +728,9 @@ class CityHealthAgora {
       if (!res.ok) {
         const error = new Error('Voice request failed.');
         error.status = res.status;
+        if (path === '/api/agent/booking-confirm' && res.status === 409) {
+          error.bookingContext = await res.json().catch(() => ({}));
+        }
         throw error;
       }
       return await res.json();

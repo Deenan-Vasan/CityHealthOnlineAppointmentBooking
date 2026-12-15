@@ -210,10 +210,12 @@ test('patient dashboard interactions reschedule, explicitly cancel, and remove p
     doctorName: 'Synthetic Doctor', specialty: 'General Physician', status: 'scheduled',
     consultation: { status: 'scheduled', canJoin: false, opensAt: Date.now() + 3300000 } };
   const calls = [];
+  const scheduled = new Map();
+  let timerId = 0;
   let reschedule;
   const window = new EventTarget();
   window.location = { pathname: '/dashboard' };
-  window.CityHealthTime = { fillSelect() {}, localDay: () => '2030-05-01', format: () => 'Synthetic time', displayZone: () => 'UTC' };
+  window.CityHealthTime = { fillSelect() {}, localDay: () => '2030-05-01', format: time => String(time), displayZone: () => 'UTC' };
   window.CityHealthConsultation = { close() {} };
   window.CityHealthAppointments = { open: args => { reschedule = args.appointment.id; } };
   window.CityHealthAuth = {
@@ -221,13 +223,18 @@ test('patient dashboard interactions reschedule, explicitly cancel, and remove p
     request: async path => {
       calls.push(path);
       if (path === '/patients/me/record') return { patient: { name: 'Synthetic Patient', mrn: 'MRN-synthetic' } };
-      if (path === '/appointments') return { appointments: [fixture] };
+      if (path === '/appointments') return { appointments: [structuredClone(fixture)] };
       if (path.endsWith('/cancel')) { fixture.status = 'cancelled'; fixture.consultation.status = 'cancelled'; }
-      return { appointment: fixture, history: [] };
+      return { appointment: structuredClone(fixture), history: [] };
     },
   };
+  const document = Object.assign(new EventTarget(), {
+    getElementById: node, createElement: tag => new Control(tag), hidden: false,
+  });
   const context = vm.createContext({
-    document: { getElementById: node, createElement: tag => new Control(tag) }, window, Event,
+    document, window, Event,
+    setTimeout: callback => { scheduled.set(++timerId, callback); return timerId; },
+    clearTimeout: id => scheduled.delete(id),
   });
   vm.runInContext(fs.readFileSync(require.resolve('../js/dashboard.js'), 'utf8'), context);
   const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -237,6 +244,18 @@ test('patient dashboard interactions reschedule, explicitly cancel, and remove p
     .dispatchEvent(new Event('click'));
   openDetails();
   await flush();
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(scheduled.size, 0);
+  const beforeVisibility = calls.filter(path => path === '/appointments').length;
+  fixture.startsAt += 1800000;
+  document.hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  assert.equal(calls.filter(path => path === '/appointments').length, beforeVisibility + 1);
+  assert.ok(byLabel(node('appointmentFacts'), String(fixture.startsAt)));
+  assert.equal(scheduled.size, 1);
   assert.equal(byLabel(node('appointmentDetailActions'), 'Join consultation'), undefined);
   byLabel(node('appointmentDetailActions'), 'Reschedule').dispatchEvent(new Event('click'));
   assert.equal(reschedule, fixture.id);

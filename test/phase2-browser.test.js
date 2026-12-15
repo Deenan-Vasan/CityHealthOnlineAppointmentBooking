@@ -186,6 +186,30 @@ test('the scripted booking calendar can highlight a slot beyond tomorrow', () =>
   assert.match(selected.textContent, /3:30 PM selected/);
 });
 
+test('a voice tool decision must match the pending proposal and a new standalone confirmation command', () => {
+  const decisions = [];
+  const document = { addEventListener() {} };
+  const context = vm.createContext({ document, window: {}, decisions });
+  vm.runInContext(fs.readFileSync(require.resolve('../js/booking.js'), 'utf8'), context);
+  vm.runInContext(`
+    confirmVoiceReview = (...args) => decisions.push(args);
+    voiceReview = { id: 'current-proposal', turnsAtReview: 5 };
+    const signal = { type: 'ui_signal', action: 'booking_confirm', proposal_id: 'current-proposal' };
+    voiceUserTurns = 6;
+    lastVoiceCommand = voiceConfirmationCommand('No, do not confirm this appointment.');
+    handleUISignal(signal);
+    lastVoiceCommand = voiceConfirmationCommand('Yes, but change the time.');
+    handleUISignal(signal);
+    lastVoiceCommand = voiceConfirmationCommand('Confirm this appointment.');
+    handleUISignal({ ...signal, proposal_id: 'old-proposal' });
+    voiceUserTurns = 5;
+    handleUISignal(signal);
+    voiceUserTurns = 6;
+    handleUISignal(signal);
+  `, context);
+  assert.deepEqual(JSON.parse(JSON.stringify(decisions)), [['voice', 'confirm this appointment']]);
+});
+
 test('the live calendar groups the backend slots and discards a superseded availability response', async () => {
   const elements = new Map();
   const document = {

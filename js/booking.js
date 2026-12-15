@@ -501,7 +501,7 @@ async function startBookingAgent() {
      right conversational moment; frontend just executes the action.
   ────────────────────────────────────────────────────────── */
   bookingAgent.on('ui-signal', (signal) => {
-    if (!flowRunning) return;
+    if (!flowRunning || bookingAgent !== agent || bookedByVoice) return;
     handleUISignal(signal);
   });
 
@@ -512,19 +512,25 @@ async function startBookingAgent() {
      of the audio and confuses users.
   ── */
   bookingAgent.on('agent-transcript', ({ text, final }) => {
-    if (!flowRunning) return;
+    if (!flowRunning || bookingAgent !== agent) return;
     if (final) setAgentText(currentStep, text);
     lastAgentTranscript = text; // always store latest
-    handleAgentTranscript(text);
+    if (!bookedByVoice) handleAgentTranscript(text);
     setScreenState(currentStep, 'speaking');
   });
 
   /* ── User transcript → user row on current screen ── */
-  bookingAgent.on('user-transcript', ({ text, final }) => {
-    if (!flowRunning) return;
+  bookingAgent.on('user-transcript', ({ text, final, turnId }) => {
+    if (!flowRunning || bookingAgent !== agent || bookedByVoice) return;
     setUserText(currentStep, text, { log: !!final });
-    if (!final) setScreenState(currentStep, 'thinking');
+    if (!final) {
+      if (turnId == null || turnId !== lastVoiceTurnId) lastVoiceCommand = undefined;
+      setScreenState(currentStep, 'thinking');
+    }
     if (final) {
+      if (turnId == null || turnId !== lastVoiceTurnId) voiceUserTurns++;
+      lastVoiceTurnId = turnId;
+      lastVoiceCommand = voiceConfirmationCommand(text);
       onUserTurnComplete(text);
     }
   });
@@ -539,7 +545,7 @@ async function startBookingAgent() {
     if (flowRunning && bookingAgent === agent) showBookingBanner(message);
   });
   bookingAgent.on('disconnected', () => {
-    if (flowRunning && bookingAgent === agent) offerBookingDemo();
+    if (flowRunning && bookingAgent === agent && !bookedByVoice && !voiceConfirming) offerBookingDemo();
   });
 
   setScreenState(2, 'connecting');
@@ -595,6 +601,16 @@ function handleUISignal(signal) {
       }
       break;
 
+    case 'booking_confirm':
+      if (voiceReview?.id === signal.proposal_id && voiceUserTurns > voiceReview.turnsAtReview && lastVoiceCommand) {
+        void confirmVoiceReview('voice', lastVoiceCommand);
+      }
+      break;
+
+    case 'booking_decline':
+      if (voiceReview?.id === signal.proposal_id) void discardVoiceReview();
+      break;
+
     case 'availability_date':
       if (currentBookingSignal(signal) && typeof signal.doctor_id === 'string' &&
           /^\d{4}-\d{2}-\d{2}$/.test(signal.local_date)) {
@@ -603,6 +619,8 @@ function handleUISignal(signal) {
         void window.CityHealthAuth.request('/directory').then(({ doctors }) => {
           const doctor = doctors.find(item => item.id === signal.doctor_id);
           if (!doctor || request !== liveDateRequest || bookingAgent !== agent || !currentBookingSignal(signal)) return;
+          if (voiceReview && (voiceReview.doctorId !== doctor.id ||
+              window.CityHealthTime.localDay(voiceReview.startsAt) !== signal.local_date)) void discardVoiceReview();
           confirmedDoctor = { id: doctor.id, name: doctor.name, spec: doctor.specialty };
           if (currentStep < 4) goToStep(4);
           renderCalendar(undefined, signal.local_date);
@@ -611,6 +629,7 @@ function handleUISignal(signal) {
       break;
 
     case 'symptoms_collected':
+      if (voiceReview) void discardVoiceReview();
       showSymptomTags(signal.symptoms, symptomMentionText || lastUserText);
       break;
 
@@ -690,6 +709,7 @@ function handleUISignal(signal) {
 
     /* ── Doctor confirmed — capture name + slots ─────────────── */
     case 'doctor_confirmed': {
+      if (voiceReview && signal.doctor_id !== voiceReview.doctorId) void discardVoiceReview();
       if (signal.name) confirmedDoctor.name = signal.name;
       else if (currentRecommendedDoctor?.name) confirmedDoctor.name = currentRecommendedDoctor.name;
 
@@ -965,6 +985,13 @@ let selectedCalDay = null;
 let selectedBookingDate;
 let bookingTimeSync;
 let liveDateRequest = 0;
+let voiceReview = null;
+let voiceReviewRequest = null;
+let voiceConfirming = null;
+let bookedByVoice = false;
+let voiceUserTurns = 0;
+let lastVoiceTurnId;
+let lastVoiceCommand;
 const slotRows = { morning: 's4MorningSlots', afternoon: 's4AfternoonSlots', evening: 's4EveningSlots' };
 let currentDoctorSlots = { morning: ['10:00 AM','10:30 AM','11:00 AM'], evening: ['5:00 PM','5:30 PM'] };
 
@@ -975,29 +1002,147 @@ function bookingZoneMatches(agent) {
 }
 
 function currentBookingSignal(signal) {
-  return bookingAgent?.isConnected && !bookingTimeSync && bookingZoneMatches(bookingAgent) &&
+  return !bookedByVoice && bookingAgent?.isConnected && !bookingTimeSync && bookingZoneMatches(bookingAgent) &&
     signal.availability_version === bookingAgent.availabilityVersion;
 }
 
 async function openLiveBookingProposal(signal) {
   const agent = bookingAgent;
   const isCurrent = () => bookingAgent === agent && currentBookingSignal(signal);
-  if (!isCurrent()) return;
+  if (!isCurrent() || voiceConfirming || voiceReviewRequest || voiceReview?.slotId === signal.slot_id) return;
+  if (voiceReview) await discardVoiceReview();
+  if (!isCurrent() || voiceConfirming || voiceReviewRequest) return;
+  const request = agent.bookingReview(signal);
+  voiceReviewRequest = request;
   try {
-    const canonical = await agent.bookingSelection(signal);
-    if (isCurrent()) await window.CityHealthAppointments.openProposal(canonical, isCurrent);
+    const { proposal } = await request;
+    if (!isCurrent()) {
+      if (bookingAgent === agent) await agent.bookingDecline(proposal.id).catch(() => {});
+      return;
+    }
+    voiceReview = { ...proposal, turnsAtReview: voiceUserTurns };
+    confirmedDoctor = { id: proposal.doctorId, name: proposal.doctorName, spec: proposal.specialty };
+    if (currentStep < 4) goToStep(4);
+    renderCalendar(undefined, window.CityHealthTime.localDay(proposal.startsAt));
+    renderVoiceDetails('voiceBookingReviewDetails', proposal, proposal.timeZone);
+    document.getElementById('voiceBookingReviewStatus').textContent = 'Say “Confirm this appointment” or use the button.';
+    document.getElementById('voiceBookingConfirm').disabled = false;
+    document.getElementById('voiceBookingChange').disabled = false;
+    document.getElementById('voiceBookingReview').hidden = false;
   } catch {
     if (isCurrent()) {
       if (currentStep === 4) renderCalendar();
-      showBookingBanner('That appointment time is no longer available. Choose a current time.');
+      showBookingBanner('The appointment review could not be prepared. Choose a current time.');
+    }
+  } finally {
+    if (voiceReviewRequest === request) voiceReviewRequest = null;
+  }
+}
+
+function renderVoiceDetails(id, appointment, timeZone, confirmed = false) {
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone }).format(appointment.startsAt);
+  const time = new Intl.DateTimeFormat(undefined, {
+    hour: 'numeric', minute: '2-digit', timeZoneName: 'shortOffset', timeZone,
+  }).format(appointment.startsAt);
+  const fields = [
+    ['Doctor', appointment.doctorName], ['Specialty', appointment.specialty], ['Consultation', 'Online consultation'],
+    ['Date', date], ['Time', time], ['Time zone', timeZone], ['Status', confirmed ? 'Confirmed' : 'Awaiting confirmation'],
+  ];
+  if (confirmed) fields.unshift(['Booking ID', appointment.id]);
+  document.getElementById(id).replaceChildren(...fields.flatMap(([label, value]) => {
+    const term = document.createElement('dt');
+    const details = document.createElement('dd');
+    term.textContent = label;
+    details.textContent = value;
+    return [term, details];
+  }));
+}
+
+async function discardVoiceReview() {
+  const review = voiceReview;
+  voiceReview = null;
+  document.getElementById('voiceBookingReview').hidden = true;
+  if (review && bookingAgent?.isConnected) await bookingAgent.bookingDecline(review.id).catch(() => {});
+}
+
+function voiceConfirmationCommand(text) {
+  const words = text.trim().toLowerCase().replace(/[.!?]+$/, '').replace(/\s+/g, ' ');
+  return words === 'confirm this appointment' ? words : undefined;
+}
+
+async function confirmVoiceReview(method, command) {
+  const agent = bookingAgent;
+  const review = voiceReview;
+  if (!review || voiceConfirming || !currentBookingSignal({ availability_version: review.availabilityVersion })) return;
+  document.getElementById('voiceBookingConfirm').disabled = true;
+  document.getElementById('voiceBookingChange').disabled = true;
+  document.getElementById('voiceBookingReviewStatus').textContent = 'Confirming your appointment…';
+  const confirming = agent.bookingConfirm(review.id, method, command);
+  voiceConfirming = confirming;
+  try {
+    let result;
+    try {
+      result = await confirming;
+    } catch (error) {
+      if (error.status && error.status < 500) throw error;
+      try { result = await agent.bookingReconcile(review.id); }
+      catch {
+        if (bookingAgent === agent) {
+          document.getElementById('bookingOverlay').dataset.voiceMode = 'failed';
+          await stopBookingAgent();
+          showBookingBanner('The reservation status could not be checked. Check your appointments before trying again.');
+        }
+        return;
+      }
+      if (!result?.appointment) throw error;
+    }
+    window.dispatchEvent(new Event('cityhealth-appointments-changed'));
+    if (!flowRunning || bookingAgent !== agent) return;
+    const { appointment, announced } = result;
+    if (appointment?.status !== 'scheduled' || !appointment.id) throw new Error('Unexpected booking result.');
+    bookedByVoice = true;
+    document.getElementById('voiceBookingReview').hidden = true;
+    goToStep(5);
+    const card = document.getElementById('s5VoiceCard');
+    renderVoiceDetails('voiceBookingResultDetails', appointment, review.timeZone, true);
+    card.hidden = false;
+    if (!announced) setAgentText(5, 'Appointment confirmed. Your booking ID is ' + appointment.id + '.');
+    void finishVoiceBooking(agent, announced);
+  } catch (error) {
+    if (!flowRunning || bookingAgent !== agent) return;
+    const context = error.bookingContext;
+    if (context?.timeZone && Number.isSafeInteger(context.availabilityVersion)) agent.applyBookingTime(context);
+    showBookingBanner(error.status === 409 ? 'That review expired or the time is unavailable. Choose a current time.' :
+      'No reservation could be verified. Check your appointments before confirming another time.');
+    if (currentStep === 4) renderCalendar();
+  } finally {
+    if (voiceConfirming === confirming) voiceConfirming = null;
+    if (voiceReview === review) {
+      voiceReview = null;
+      document.getElementById('voiceBookingReview').hidden = true;
     }
   }
 }
 
+async function finishVoiceBooking(agent, announced) {
+  await agent.setMicMuted(true);
+  const start = Date.now();
+  let lastAudio = 0;
+  while (announced && bookingAgent === agent && agent.isConnected && Date.now() - start < 25000) {
+    if (agent.remoteSpeechAudible) lastAudio = Date.now();
+    if (lastAudio && Date.now() - start >= 6000 && Date.now() - lastAudio >= 1500) break;
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  if (bookingAgent !== agent) return;
+  document.getElementById('bookingOverlay').dataset.voiceMode = 'complete';
+  await stopBookingAgent();
+}
+
 async function syncBookingTime() {
   const agent = bookingAgent;
-  if (!agent?.isConnected || bookingTimeSync || (bookingZoneMatches(agent) &&
+  if (!agent?.isConnected || bookedByVoice || voiceConfirming || bookingTimeSync || (bookingZoneMatches(agent) &&
       agent.bookingLocalDate === window.CityHealthTime.localDay(Date.now()))) return;
+  if (voiceReview) void discardVoiceReview();
   const task = (async () => {
     do {
       await agent.updateBookingTime(window.CityHealthTime.displayZone());
@@ -1049,7 +1194,10 @@ function renderCalendar(doctorSlots, requestedDate = selectedBookingDate) {
       <span class="cal-day-num">${live ? d.getUTCDate() : d.getDate()}</span>
       <span class="cal-day-mon">${months[live ? d.getUTCMonth() : d.getMonth()]}</span>
     `;
-    chip.addEventListener('click', () => selectCalendarDay(i));
+    chip.addEventListener('click', () => {
+      if (voiceReview && selectedCalDay !== i) void discardVoiceReview();
+      selectCalendarDay(i);
+    });
     wrap.appendChild(chip);
   }
   const offset = live ? (Date.parse(requestedDate + 'T00:00:00Z') - today.getTime()) / 86400000 : 0;
@@ -1671,6 +1819,17 @@ async function closeBookingFlow() {
 }
 
 function resetBookingScreens() {
+  voiceReview = null;
+  voiceReviewRequest = null;
+  voiceConfirming = null;
+  bookedByVoice = false;
+  voiceUserTurns = 0;
+  lastVoiceTurnId = undefined;
+  lastVoiceCommand = undefined;
+  const reviewCard = document.getElementById('voiceBookingReview');
+  const voiceCard = document.getElementById('s5VoiceCard');
+  if (reviewCard) reviewCard.hidden = true;
+  if (voiceCard) voiceCard.hidden = true;
   selectedBookingDate = undefined;
   symptomMentionText = '';
   lastUserText = '';
@@ -1758,6 +1917,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   /* Done / Back to Home */
   document.getElementById('bfDoneBtn')?.addEventListener('click', closeBookingFlow);
+  document.getElementById('voiceBookingDone').addEventListener('click', closeBookingFlow);
+  document.getElementById('voiceBookingConfirm').addEventListener('click', () => confirmVoiceReview('button'));
+  document.getElementById('voiceBookingChange').addEventListener('click', () => {
+    void discardVoiceReview();
+    showBookingBanner('Choose another time or tell HealthBook AI what you would like to change.', 'info');
+  });
 
   /* Per-screen mic buttons */
   [1,2,3,4,5].forEach(s => {

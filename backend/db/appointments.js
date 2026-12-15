@@ -83,8 +83,14 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
     accounts.audit(actor, 'appointment_' + action, appointmentId);
   }
 
-  function reserve(user, slotId, prepareConsultation, followUpFor = null) {
+  function voiceBooking(user, proposalId) {
+    return db.get(appointmentQuery + ' WHERE a.voice_proposal_id=? AND a.patient_id=?', proposalId, user.id);
+  }
+
+  function reserve(user, slotId, prepareConsultation, followUpFor = null, voiceProposal = null) {
     return db.transaction(() => {
+      const previous = voiceProposal && voiceBooking(user, voiceProposal.id);
+      if (previous) return previous;
       if (followUpFor) {
         const original = owned(user, followUpFor);
         if (user.role !== 'patient' || original.status !== 'completed' ||
@@ -93,11 +99,15 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
         }
       }
       const slot = slotFor(slotId, user.id);
+      if (voiceProposal && (slot.doctorId !== voiceProposal.doctorId || slot.startsAt !== voiceProposal.startsAt)) {
+        throw new HttpError(409, 'The proposed appointment has changed.');
+      }
       let id;
       do { id = 'CH-' + randomBytes(9).toString('hex').toUpperCase(); } while (find(id));
       const now = clock();
-      db.run(`INSERT INTO appointments(id,patient_id,doctor_id,slot_id,starts_at,status,created_at,updated_at,follow_up_from)
-        VALUES(?,?,?,?,?,'scheduled',?,?,?)`, id, user.id, slot.doctorId, slot.id, slot.startsAt, now, now, followUpFor);
+      db.run(`INSERT INTO appointments(id,patient_id,doctor_id,slot_id,starts_at,status,created_at,updated_at,follow_up_from,voice_proposal_id)
+        VALUES(?,?,?,?,?,'scheduled',?,?,?,?)`,
+      id, user.id, slot.doctorId, slot.id, slot.startsAt, now, now, followUpFor, voiceProposal?.id ?? null);
       const appointment = find(id);
       prepareConsultation(appointment);
       history(id, user.id, 'booked', null, slot.id);
@@ -138,7 +148,7 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
       WHERE appointment_id=? ORDER BY id`, id);
   }
 
-  return { find, owned, list, changes, specialties, doctors, doctor, available, reviewSlot, addSlots, reserve, change, finish };
+  return { find, owned, list, changes, specialties, doctors, doctor, available, reviewSlot, addSlots, reserve, voiceBooking, change, finish };
 }
 
 module.exports = { createAppointmentRepository, halfHour };

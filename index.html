@@ -626,6 +626,15 @@
               </div>
             </div>
             <div class="vf-selected-slot" id="s4SelectedSlot"><i class="ti ti-calendar-check"></i> <span id="s4SelectedText">Choose a day and time</span></div>
+            <section class="voice-review" id="voiceBookingReview" aria-labelledby="voiceBookingReviewTitle" hidden>
+              <h3 id="voiceBookingReviewTitle">Review your appointment</h3>
+              <dl id="voiceBookingReviewDetails"></dl>
+              <p id="voiceBookingReviewStatus" role="status"></p>
+              <div class="site-actions">
+                <button type="button" class="btn btn-primary" id="voiceBookingConfirm">Confirm appointment</button>
+                <button type="button" class="btn btn-outline" id="voiceBookingChange">Change selection</button>
+              </div>
+            </section>
           </div>
 
           <div class="vf-mic-wrap">
@@ -669,6 +678,12 @@
               </div>
             </div>
           </div>
+
+          <section class="vf-context-card voice-review" id="s5VoiceCard" aria-labelledby="voiceBookingResultTitle" hidden>
+            <h2 id="voiceBookingResultTitle">Appointment confirmed</h2>
+            <dl id="voiceBookingResultDetails"></dl>
+            <button type="button" class="btn btn-outline" id="voiceBookingDone">Done</button>
+          </section>
 
           <!-- Confirmation card (replaces DB card) -->
           <div class="vf-context-card" id="s5ConfirmCard" style="display:none;">
@@ -785,7 +800,8 @@
   .ch-live-badge{position:absolute;left:22px;top:22px;background:rgba(2,8,23,.72);border:1px solid rgba(255,255,255,.14);color:#fff;border-radius:999px;padding:12px 18px;font-weight:900;display:flex;align-items:center;gap:9px;box-shadow:0 10px 24px rgba(0,0,0,.16);}
   #bookingOverlay:not([data-voice-mode="live"]) .ch-live-badge{display:none;}
   #bookingOverlay[data-voice-mode="demo"] .ch-avatar-loader-spinner,
-  #bookingOverlay[data-voice-mode="failed"] .ch-avatar-loader-spinner{display:none;}
+  #bookingOverlay[data-voice-mode="failed"] .ch-avatar-loader-spinner,
+  #bookingOverlay[data-voice-mode="complete"] .ch-avatar-loader-spinner{display:none;}
   .ch-live-dot{width:11px;height:11px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 5px rgba(34,197,94,.16);}
   .ch-user-preview{position:absolute;right:26px;top:24px;width:168px;height:168px;aspect-ratio:1 / 1;border-radius:22px;border:3px solid #2f7af8;background:linear-gradient(135deg,#172338,#0f172a);box-shadow:0 18px 40px rgba(0,0,0,.28);display:grid;place-items:center;color:#d8e7ff;overflow:hidden;z-index:8;}
   .ch-user-preview video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#0f172a;transform:scaleX(-1);}
@@ -1043,7 +1059,8 @@
     if(step===2) card=qs('#s2ContextCard');
     if(step===3) card=qs('#s3DoctorCard');
     if(step===4) card=qs('#s4CalendarCard');
-    if(step===5) card=qs('#s5ConfirmCard') && qs('#s5ConfirmCard').style.display!=='none' ? qs('#s5ConfirmCard') : qs('#s5DbCard');
+    if(step===5) card=qs('#s5VoiceCard:not([hidden])') ||
+      (qs('#s5ConfirmCard') && qs('#s5ConfirmCard').style.display!=='none' ? qs('#s5ConfirmCard') : qs('#s5DbCard'));
     if(card){
       var shouldMove=true;
       if(step===2){
@@ -1061,9 +1078,10 @@
     var step=activeStep();
     var label=clean((qs('#s'+step+'PillLabel')||{}).textContent)||'Speaking';
     var status=mode==='live'?'HealthBook AI is '+label.toLowerCase().replace('agent ',''):
-      mode==='failed'?'Live voice unavailable':mode==='demo'?'Demo mode':'Connecting to HealthBook AI…';
-    var title=mode==='failed'?'Live voice unavailable':mode==='demo'?'HealthBook AI demo':'Preparing HealthBook AI…';
+      mode==='complete'?'Voice session complete':mode==='failed'?'Live voice unavailable':mode==='demo'?'Demo mode':'Connecting to HealthBook AI…';
+    var title=mode==='complete'?'Appointment confirmed':mode==='failed'?'Live voice unavailable':mode==='demo'?'HealthBook AI demo':'Preparing HealthBook AI…';
     var subtitle=mode==='failed'?'Start the demo to preview voice booking.':
+      mode==='complete'?'Your booking details are available in Appointments.':
       mode==='demo'?'Follow the scripted booking preview.':'Setting up your online appointment assistant.';
     [['.ch-status-text',status],['.ch-avatar-loader-title',title],['.ch-avatar-loader-subtitle',subtitle]].forEach(function(entry){
       var el=qs('.bf-screen.active '+entry[0]);
@@ -1076,7 +1094,7 @@
     if(!overlayOpen){ if(window.CityHealthLocalCameraStream) stopLocalCameraPreview(); renderTranscript(); return; }
     var activePage=qs('.bf-screen.active .vf-page') || qs('.bf-screen.active') || qs('.vf-page');
     ensureStage(activePage); ensureRightPanel(); renderTranscript(); renderContext(); updateStageStatus();
-    if(overlay.dataset.voiceMode==='failed' && window.CityHealthLocalCameraStream) stopLocalCameraPreview();
+    if(['failed','complete'].includes(overlay.dataset.voiceMode) && window.CityHealthLocalCameraStream) stopLocalCameraPreview();
     if(window.cityHealthAgent && typeof window.cityHealthAgent.replayAvatarVideo==='function'){window.cityHealthAgent.replayAvatarVideo();}
     if(window.CityHealthLocalCameraStream && window.CityHealthCameraEnabled){attachStreamToPreviews(window.CityHealthLocalCameraStream);}
   }

@@ -38,7 +38,7 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
         headers: { Authorization: authorization, 'Content-Type': 'application/json' },
         body: payload && JSON.stringify(payload),
       });
-      if (response.ok && ['leave', 'interrupt'].includes(operation)) await response.text?.();
+      if (response.ok && ['leave', 'interrupt', 'speak'].includes(operation)) await response.text?.();
       else body = await response.json();
       if (!response.ok) failure = 'http_error';
     } catch (error) {
@@ -57,7 +57,7 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
       !secrets.some(secret => upstreamId.toLowerCase().includes(secret.toLowerCase())) ? upstreamId : null;
     const timeout = failure === 'timeout' ? 'client_deadline' :
       [408, 504].includes(response?.status) || reason === 'TaskOperationTimeout' ? 'upstream_timeout' : null;
-    if (failure || ['join', 'leave', 'update'].includes(operation)) {
+    if (failure || ['join', 'leave', 'update', 'speak'].includes(operation)) {
       const fields = { operation, upstreamStatus: response?.status ?? null, providerCode: code,
         reason, requestId, elapsedMs: Math.round(performance.now() - started), timeout,
         ...(field && { field }) };
@@ -271,6 +271,28 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
     return schedule.version;
   }
 
+  async function speak(room, text) {
+    if (room.closed) return;
+    await request('speak', '/agents/' + room.agentId + '/speak', {
+      method: 'POST', payload: { text, priority: 'INTERRUPT', interruptable: false },
+    });
+  }
+
+  async function setBookingReview(room, id) {
+    const messages = systemMessages(room.flow, room.schedule);
+    messages.push({ role: 'system', content:
+      'The server is reading the exact current appointment review. Pending proposal ID: ' + id +
+      '. Only after the patient says the dedicated words "Confirm this appointment" as a standalone command, send ' +
+      JSON.stringify({ type: 'ui_signal', action: 'booking_confirm', proposal_id: id }) +
+      ' through _publish_message. For a decline or requested change, send ' +
+      JSON.stringify({ type: 'ui_signal', action: 'booking_decline', proposal_id: id }) +
+      ' before continuing. Do not accept a bare yes or a sentence that mentions the command. These signals are silent. The server will speak the actual booking outcome. ' +
+      'Do not pronounce the proposal ID or announce the booking outcome yourself.' });
+    await request('update', '/agents/' + room.agentId + '/update', {
+      method: 'POST', payload: { properties: { token: rtc.sign(room, 'agent'), llm: { system_messages: messages } } },
+    });
+  }
+
   function bookingSlots(room, doctorId, date, userId) {
     const doctor = room.schedule.doctors.find(item => item.id === doctorId);
     if (!doctor) return [];
@@ -296,7 +318,7 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
       : [] };
   }
 
-  return { start, stopRoom, status, turns, busy, recover, updateBookingTime, bookingSlots, bookingSelection };
+  return { start, stopRoom, status, turns, busy, recover, updateBookingTime, bookingSlots, bookingSelection, setBookingReview, speak };
 }
 
 module.exports = { createAgentService };

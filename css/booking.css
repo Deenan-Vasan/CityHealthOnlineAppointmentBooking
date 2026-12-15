@@ -286,6 +286,13 @@
 .vf-slots-header { font-size: 12px; font-weight: 700; color: #374151; display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
 .vf-slots-group { margin-bottom: 12px; }
 #s4TimezoneField[hidden], .vf-slots-group[hidden] { display: none; }
+.voice-review[hidden] { display: none !important; }
+.voice-review { margin-top: 1rem; padding: 1rem; background: #f1f6fc; border: 1px solid #d6e0ed; border-radius: 12px; }
+.voice-review h2, .voice-review h3 { margin: 0 0 .75rem; }
+.voice-review dl { display: grid; grid-template-columns: minmax(6rem, 1fr) 2fr; gap: .35rem .75rem; }
+.voice-review dt { font-weight: 600; }
+.voice-review dd { margin: 0; overflow-wrap: anywhere; }
+.voice-review .site-actions { margin-top: .75rem; }
 .vf-slots-label { font-size: 11px; font-weight: 700; color: #9ca3af; text-transform: uppercase; letter-spacing: .05em; display: flex; align-items: center; gap: 4px; margin-bottom: 7px; }
 .vf-slots-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .vf-slot {
