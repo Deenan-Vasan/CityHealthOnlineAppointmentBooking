@@ -38,7 +38,7 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
         added += Number(db.run(`INSERT INTO availability(id,doctor_id,starts_at,ends_at) VALUES(?,?,?,?)
           ON CONFLICT(doctor_id,starts_at) DO NOTHING`, randomUUID(), doctorId, time, time + halfHour).changes);
       }
-      accounts.audit(actor, 'availability_added', doctorId);
+      if (added) accounts.audit(actor, 'availability_added', doctorId);
       return added;
     });
   }

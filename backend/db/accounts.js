@@ -72,6 +72,26 @@ function createAccountRepository(db, clock = Date.now) {
     });
   }
 
+  function seedSynthetic(entries, saveCredentials) {
+    return db.transaction(() => {
+      const missing = entries.filter(entry => {
+        const existing = byId(entry.id) || byUsername(entry.username);
+        if (!existing) return true;
+        const specialty = entry.role === 'doctor' && db.get('SELECT specialty_id FROM doctors WHERE user_id=?', entry.id);
+        if (existing.id !== entry.id || existing.username !== entry.username || existing.role !== entry.role ||
+            (entry.role === 'doctor' && specialty?.specialty_id !== entry.specialty)) {
+          throw new HttpError(409, 'Conflicting synthetic account.');
+        }
+        return false;
+      });
+      for (const entry of missing) {
+        if (!entry.password) throw new Error('New seed accounts require a password.');
+        insert(entry, null);
+      }
+      saveCredentials(missing);
+    });
+  }
+
   function changePassword(user, password) {
     db.transaction(() => {
       const result = db.run('UPDATE users SET password_hash=?, auth_version=auth_version+1 WHERE id=? AND active=1 AND auth_version=?',
@@ -102,7 +122,7 @@ function createAccountRepository(db, clock = Date.now) {
     });
   }
 
-  return { byId, byUsername, create, bootstrapAdministrator, initializeSpecialties, importAccounts, audit, patient, updatePatient, changePassword, setActive };
+  return { byId, byUsername, create, bootstrapAdministrator, initializeSpecialties, importAccounts, seedSynthetic, audit, patient, updatePatient, changePassword, setActive };
 }
 
 module.exports = { createAccountRepository, specialtyRows };

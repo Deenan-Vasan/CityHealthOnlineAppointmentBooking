@@ -47,13 +47,21 @@ A patient can update their display name and view their own MRN through the authe
 
 ### Synthetic demo and Phase 1 migration
 
-Use a local development database. The demo creates `synthetic-patient`, `synthetic-doctor-general`, a second synthetic directory entry, and upcoming UTC slots. The seed command reads separate passwords for the first two accounts and leaves existing passwords intact.
+Use a local development database. The seed creates `synthetic-patient`, the original `synthetic-doctor-general` test login, and two numbered synthetic doctor accounts for each specialty. It adds 30-minute UTC slots within the next 28 days, including a near-term consultation slot. Existing users, passwords, appointment history, and reserved slots are preserved. On a new database, supply separate passwords for the patient and original general doctor.
 
 ```sh
 read -rs cityhealth_demo_patient_password
 read -rs cityhealth_demo_doctor_password
 printf '%s\n%s\n' "$cityhealth_demo_patient_password" "$cityhealth_demo_doctor_password" | npm run db -- seed
 unset cityhealth_demo_patient_password cityhealth_demo_doctor_password
+```
+
+Numbered doctor usernames follow `synthetic-doctor-<specialty-id>-1` and `synthetic-doctor-<specialty-id>-2`. New passwords are individually generated and saved to the macOS/Linux owner-only `credentials-cityhealth-doctors.json` file printed by the seed command. The file is next to the database in a private directory and is ignored by Git. Use it locally to sign in as a doctor, then retain the passwords in your password manager. Existing doctor passwords are preserved and cannot be recovered by rerunning the seed.
+
+To refresh an existing isolated acceptance database, run the same seed command against its explicit `CITYHEALTH_DATABASE_PATH`. Once the original patient and general doctor exist, the refresh needs no password input:
+
+```sh
+npm run db -- seed
 ```
 
 To migrate existing **synthetic development** accounts, set `CITYHEALTH_ACCOUNTS_JSON` to the Phase 1 account array and run `npm run db -- import-development`. It preserves IDs, roles, usernames, and hashes, gives imported patients new MRNs and doctors the default general specialty, and rejects conflicting identities. It does not change existing credentials. Remove the environment variable after a successful import. Server startup uses the database accounts directly. Seeding and development imports are disabled when `NODE_ENV=production`.

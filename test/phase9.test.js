@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
+const { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } = require('node:fs');
 const { createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
@@ -26,7 +26,7 @@ test('HTML has unique IDs, valid inline scripts and private forms use POST even 
 });
 
 test('offline CLI bootstrap, real startup, shutdown and restart preserve a booking and revoke the old process session',
-  { timeout: 25000 }, async () => {
+  { timeout: 45000 }, async () => {
     const workdir = mkdtempSync(join(tmpdir(), 'cityhealth-phase9-server-'));
     const filename = join(workdir, 'synthetic.sqlite');
     const port = await localPort();
@@ -46,6 +46,27 @@ test('offline CLI bootstrap, real startup, shutdown and restart preserve a booki
       } finally { migrated.close(); }
       cli('bootstrap-admin', ['phase9-admin', 'Synthetic Administrator'], adminPassword);
       cli('seed', [], patientPassword + '\n' + doctorPassword);
+      const privateDirs = () => readdirSync(workdir).filter(name => name.startsWith('cityhealth-doctor-credentials-'));
+      assert.equal(privateDirs().length, 1);
+      const credentialsDir = join(workdir, privateDirs()[0]);
+      const credentialsPath = join(credentialsDir, 'credentials-cityhealth-doctors.json');
+      assert.equal(statSync(credentialsDir).mode & 0o777, 0o700);
+      assert.equal(statSync(credentialsPath).mode & 0o777, 0o600);
+      const credentials = JSON.parse(readFileSync(credentialsPath, 'utf8'));
+      const seeded = openDatabase(filename);
+      try {
+        const specialties = seeded.all('SELECT id FROM specialties');
+        assert.equal(credentials.length, specialties.length * 2);
+        assert.equal(new Set(credentials.map(entry => entry.password)).size, credentials.length);
+        for (const { id } of specialties) {
+          for (const entry of credentials.filter(entry => entry.specialty === id)) {
+            const { n, last } = seeded.get('SELECT count(*) n,max(starts_at) last FROM availability WHERE doctor_id=?', entry.username);
+            assert.ok(n >= 112);
+            assert.ok(last > Date.now() + 27 * 86400000 && last <= Date.now() + 28 * 86400000);
+          }
+          assert.equal(credentials.filter(entry => entry.specialty === id).length, 2);
+        }
+      } finally { seeded.close(); }
       await start();
 
       for (const path of ['/', '/css/portal.css', '/js/portal.js', '/assets/cityhealth-consultation.jpg']) {
@@ -61,6 +82,7 @@ test('offline CLI bootstrap, real startup, shutdown and restart preserve a booki
       assert.equal((await api('/api/admin/reminders', { cookie: admin })).status, 200);
       const patient = await login('synthetic-patient', patientPassword, 'patient');
       const doctor = await login('synthetic-doctor-general', doctorPassword, 'doctor');
+      await login(credentials[0].username, credentials[0].password, 'doctor');
       assert.equal((await api('/api/patients/me/record', { cookie: doctor })).status, 403);
       const day = time => new Date(time).toISOString().slice(0, 10);
       const range = new URLSearchParams({ from: day(Date.now()), to: day(Date.now() + 2 * 86400000) });
@@ -73,6 +95,8 @@ test('offline CLI bootstrap, real startup, shutdown and restart preserve a booki
       const { appointment } = await booked.json();
 
       await stop();
+      cli('seed');
+      assert.equal(privateDirs().length, 1);
       await start();
       assert.equal((await api('/api/auth/session', { cookie: patient })).status, 401);
       const renewed = await login('synthetic-patient', patientPassword, 'patient');
@@ -86,7 +110,7 @@ test('offline CLI bootstrap, real startup, shutdown and restart preserve a booki
 
     function cli(command, options = [], input) {
       const result = spawnSync(process.execPath, [join(root, 'scripts/cityhealth-db.js'), command, ...options],
-        { cwd: workdir, env, input, encoding: 'utf8', timeout: 5000 });
+        { cwd: workdir, env, input, encoding: 'utf8', timeout: 20000 });
       assert.equal(result.status, 0, command + ' did not succeed');
     }
     async function start() {

@@ -1,8 +1,10 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { mkdir } = require('node:fs/promises');
+const { mkdir, mkdtemp, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
 const { resolve, join } = require('node:path');
+const { seedSynthetic } = require('./seed-synthetic');
 const { password } = require('./phase5-fixture');
 const { reminderFixture, hour, minute } = require('./phase8-fixture');
 
@@ -10,8 +12,8 @@ async function run() {
   const { chromium } = require(process.env.CITYHEALTH_PLAYWRIGHT || 'playwright-core');
   const evidence = resolve(process.env.CITYHEALTH_PHASE9_EVIDENCE || '/tmp/cityhealth-phase9-evidence');
   await mkdir(evidence, { recursive: true, mode: 0o700 });
-  const f = await reminderFixture(null, { leadMs: 9 * minute });
-  let browser;
+  let f = await reminderFixture(null, { leadMs: 9 * minute });
+  let browser, seedDirectory;
   const messages = [];
   try {
     await f.ready();
@@ -142,6 +144,45 @@ async function run() {
     await signIn.getByRole('button', { name: 'Sign in' }).click();
     assert.equal(new URL((await submission).url()).search, '');
     messages.push('B07 PASS native sign-in submission kept synthetic credentials out of the URL');
+
+    await f.close();
+    f = await reminderFixture(null, { leadMs: 9 * minute });
+    const specialtyPage = await open({ width: 1440, height: 900 });
+    await login(specialtyPage, f.actors.patient);
+    await specialtyPage.locator('#manualBookingButton').click();
+    const booking = specialtyPage.locator('#manualBooking');
+    await booking.getByLabel('Specialty').selectOption('orthopaedics');
+    await booking.getByText('No doctors are available for this specialty. Choose another specialty.').waitFor();
+    assert.equal(await booking.locator('select[name=doctor]').isDisabled(), true);
+    await booking.getByLabel('Specialty').selectOption('general');
+    await booking.locator('select[name=doctor]').selectOption(f.actors.doctor);
+    await booking.getByLabel('Appointment date').fill('2030-05-01');
+    await booking.getByText(/No appointment times are available for this doctor on this date/).waitFor();
+    assert.equal(await booking.getByRole('button', { name: 'Review appointment' }).isDisabled(), true);
+    await booking.getByRole('button', { name: 'Close' }).click();
+
+    seedDirectory = await mkdtemp(join(tmpdir(), 'cityhealth-browser-seed-'));
+    await seedSynthetic(f.store, join(seedDirectory, 'synthetic.sqlite'),
+      ['Synthetic seeded patient only', 'Synthetic seeded original doctor'], f.clock);
+    const specialties = f.store.appointments.specialties();
+    for (const [index, { id }] of specialties.entries()) {
+      await specialtyPage.locator('#directoryFilter').selectOption(id);
+      const publicCards = specialtyPage.locator('#directoryDoctors article');
+      await publicCards.getByText('Synthetic ' + specialties[index].name + ' 2', { exact: true }).waitFor();
+      const provider = 'synthetic-doctor-' + id + '-1';
+      const slotTime = Date.UTC(2030, 3, 4 + index, 8);
+      await specialtyPage.locator('#manualBookingButton').click();
+      await booking.getByLabel('Specialty').selectOption(id);
+      const doctorIds = await booking.locator('select[name=doctor] option').evaluateAll(options =>
+        options.map(option => option.value).filter(Boolean));
+      const expectedIds = f.store.appointments.doctors(id).map(doctor => doctor.id);
+      assert.deepEqual(doctorIds, expectedIds);
+      assert.ok(doctorIds.includes(provider) && doctorIds.includes('synthetic-doctor-' + id + '-2'));
+      await booking.locator('select[name=doctor]').selectOption(provider);
+      await book(specialtyPage, slotTime, 'Confirm booking', undefined, provider);
+      assert.ok((await fetchBookings(specialtyPage)).some(item => item.doctorId === provider && item.startsAt === slotTime));
+    }
+    messages.push('B08 PASS booking empty states, specialty filtering and confirmed bookings for all ' + specialties.length + ' specialties');
     process.stdout.write(messages.join('\n') + '\n');
 
     async function open(viewport) {
@@ -176,7 +217,7 @@ async function run() {
       assert.equal(result.status(), 200);
       return (await result.json()).appointments;
     }
-    async function book(page, startsAt, action, review = async () => {}) {
+    async function book(page, startsAt, action, review = async () => {}, doctorId = f.actors.doctor) {
       const dialog = page.locator('#manualBooking');
       await dialog.waitFor();
       const specialty = dialog.getByLabel('Specialty');
@@ -185,13 +226,17 @@ async function run() {
       if (!(await doctor.inputValue())) await doctor.selectOption(f.actors.doctor);
       const date = await page.evaluate(value => window.CityHealthTime.localDay(value), startsAt);
       await dialog.getByLabel('Appointment date').fill(date);
-      const desired = f.store.appointments.available(f.actors.doctor, startsAt, startsAt + 1)[0];
+      const desired = f.store.appointments.available(doctorId, startsAt, startsAt + 1)[0];
       assert.ok(desired);
       await dialog.getByLabel('Available time').selectOption(desired.id);
       await dialog.getByRole('button', { name: 'Review appointment' }).click();
       await dialog.getByRole('heading', { name: 'Review your appointment' }).waitFor();
       await review(dialog);
+      const submission = page.waitForResponse(response => response.request().method() === 'POST' &&
+        /\/api\/appointments(?:\/[^/]+\/reschedule)?$/.test(response.url()));
       await dialog.getByRole('button', { name: action, exact: true }).click();
+      const result = await submission;
+      assert.equal(result.status(), action === 'Confirm reschedule' ? 200 : 201, 'Booking write status');
       await dialog.getByText(/^Confirmed · CH-/).waitFor();
       await dialog.getByRole('button', { name: 'Close' }).click();
     }
@@ -201,6 +246,7 @@ async function run() {
   } finally {
     await browser?.close();
     await f.close();
+    if (seedDirectory) await rm(seedDirectory, { recursive: true, force: true });
   }
 }
 

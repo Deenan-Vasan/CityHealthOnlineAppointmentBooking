@@ -26,8 +26,11 @@ window.CityHealthAppointments = (() => {
 
   function options(control, label, values) { control.replaceChildren(new Option(label, ''), ...values); }
   function showDoctors() {
-    options(doctor, 'Choose a doctor', roster.filter(entry => entry.specialtyId === specialty.value)
-      .map(entry => new Option(entry.name, entry.id)));
+    const matches = roster.filter(entry => entry.specialtyId === specialty.value);
+    const empty = specialty.value && !matches.length;
+    options(doctor, empty ? 'No doctors available' : 'Choose a doctor',
+      matches.map(entry => new Option(entry.name, entry.id)));
+    doctor.disabled = !matches.length;
   }
 
   function selectionMode() {
@@ -66,19 +69,22 @@ window.CityHealthAppointments = (() => {
     options(slot, 'Choose a time', []);
     slot.disabled = true;
     reviewButton.disabled = true;
+    if (!selectedDoctor && specialty.value && doctor.disabled) {
+      feedback.textContent = 'No doctors are available for this specialty. Choose another specialty.';
+    }
     if (!selectedDoctor || !range || !date.validity.valid) return;
     feedback.textContent = 'Checking available times…';
     try {
       const result = await auth.request('/doctors/' + encodeURIComponent(selectedDoctor) + '/availability?' + range);
       if (revision !== slotVersion || !booking.open) return;
       available = result.slots.filter(item => time.localDay(item.startsAt) === date.value);
-      options(slot, 'Choose a time', available.map(item => new Option(time.format(item.startsAt, true), item.id)));
+      options(slot, available.length ? 'Choose a time' : 'No times available', available.map(item => new Option(time.format(item.startsAt, true), item.id)));
       slot.disabled = !available.length;
       const proposed = available.find(item => slotId ? item.id === slotId : item.startsAt === startsAt);
       if (proposed) slot.value = proposed.id;
       reviewButton.disabled = !slot.value;
       feedback.textContent = (slotId || startsAt) && !proposed ? 'That time is no longer available. Choose a current slot.' :
-        available.length ? '' : 'No available times for this date.';
+        available.length ? '' : 'No appointment times are available for this doctor on this date. Try another date or doctor.';
     } catch (error) {
       if (booking.open && revision === slotVersion) feedback.textContent = error.status === 401 ?
         'Your session ended. Close this form and sign in again.' : 'Availability could not load. Choose a date to try again.';
@@ -114,6 +120,7 @@ window.CityHealthAppointments = (() => {
     date.value = Number.isFinite(proposedTime) && proposedTime > Date.now() ? time.localDay(proposedTime) : date.min;
     options(specialty, 'Loading specialties…', []);
     options(doctor, 'Choose a doctor', []);
+    doctor.disabled = true;
     options(slot, 'Choose a time', []);
     slot.disabled = true;
     selectionMode();

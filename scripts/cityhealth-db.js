@@ -2,10 +2,9 @@
 
 require('dotenv').config();
 const fs = require('node:fs');
-const { randomBytes } = require('node:crypto');
+const { seedSynthetic } = require('./seed-synthetic');
 const { loadAccounts, loadConfig } = require('../backend/config');
 const { createStore } = require('../backend/db/store');
-const { halfHour } = require('../backend/db/appointments');
 const { hashPassword } = require('../backend/services/auth');
 const { validName, validAccount, validPassword } = require('../backend/routes/accounts');
 
@@ -40,33 +39,11 @@ async function main() {
       console.info('Development accounts imported. Existing accounts were preserved.');
     } else if (command === 'seed') {
       if (process.env.NODE_ENV === 'production') throw new Error('Synthetic seeding is disabled in production.');
-      const [patientPassword, doctorPassword] = passwords(2);
-      if (patientPassword === doctorPassword) throw new Error('Use different synthetic passwords.');
-      const entries = [
-        { id: 'synthetic-patient', role: 'patient', displayName: 'Synthetic Patient', password: patientPassword },
-        { id: 'synthetic-doctor-general', role: 'doctor', specialty: 'general', displayName: 'Dr. Demo General', password: doctorPassword },
-        { id: 'synthetic-doctor-ent', role: 'doctor', specialty: 'ent', displayName: 'Dr. Demo ENT', password: randomBytes(24).toString('hex') },
-      ];
-      for (const { password, ...entry } of entries) {
-        const existing = accounts.byId(entry.id);
-        if (!existing) accounts.create({ ...entry, username: entry.id, password: await hashPassword(password) });
-        else if (existing.role !== entry.role || existing.username !== entry.id) throw new Error('Conflicting synthetic account.');
-      }
-
-      const now = Date.now();
-      const today = new Date(now);
-      today.setUTCHours(0, 0, 0, 0);
-      const times = [];
-      for (let offset = 0; offset < 28; offset++) {
-        for (const hour of [8, 8.5, 9, 9.5]) {
-          const time = today.getTime() + offset * 86400000 + hour * 3600000;
-          if (time > now) times.push(time);
-        }
-      }
-      const next = Math.ceil((now + 2 * 60000) / halfHour) * halfHour;
-      appointments.addSlots(null, 'synthetic-doctor-general', [...new Set([next, ...times])]);
-      appointments.addSlots(null, 'synthetic-doctor-ent', times);
-      console.info('Synthetic patient, doctors, and UTC slots are ready.');
+      const needsPasswords = !accounts.byId('synthetic-patient') || !accounts.byId('synthetic-doctor-general');
+      const input = needsPasswords ? passwords(2) : [];
+      const { credentialsPath, doctorCount } = await seedSynthetic(store, databasePath, input);
+      console.info('Synthetic accounts and 28-day UTC availability ready for ' + doctorCount + ' active doctors.');
+      if (credentialsPath) console.info('New doctor sign-ins saved to ' + credentialsPath);
     } else {
       throw new Error('Use migrate, bootstrap-admin, import-development, or seed.');
     }
