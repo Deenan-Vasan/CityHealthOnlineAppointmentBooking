@@ -20,6 +20,8 @@ window.CityHealthAppointments = (() => {
   let bookingVersion = 0;
   let slotVersion = 0;
   let saving = false;
+  let checkingReview = false;
+  let openingProposal = 0;
   let reviewSlot;
   let available = [];
   let committed = false;
@@ -43,11 +45,28 @@ window.CityHealthAppointments = (() => {
     timezone.disabled = false;
   }
 
-  function showReview() {
-    if (saving || !form.reportValidity()) return;
+  async function showReview() {
+    if (saving || checkingReview || !form.reportValidity()) return;
     const chosen = available.find(item => item.id === slot.value);
     const clinician = roster.find(entry => entry.id === doctor.value);
     if (!chosen || !clinician) return;
+    const revision = slotVersion;
+    checkingReview = true;
+    reviewButton.disabled = true;
+    try {
+      const { slot: current } = await fetchSlot(clinician.id, chosen.id);
+      if (!booking.open || revision !== slotVersion || slot.value !== chosen.id) return;
+      if (current.startsAt !== chosen.startsAt) throw new Error('Slot changed.');
+    } catch {
+      if (booking.open && revision === slotVersion && slot.value === chosen.id) {
+        await loadSlots();
+        feedback.textContent = 'That time is no longer available. Choose a current slot.';
+      }
+      return;
+    } finally {
+      checkingReview = false;
+      if (booking.open) reviewButton.disabled = !slot.value;
+    }
     reviewSlot = chosen.id;
     selections.hidden = true;
     review.hidden = false;
@@ -59,6 +78,10 @@ window.CityHealthAppointments = (() => {
       time.format(chosen.startsAt) + ' · Online consultation';
     byId('bookingReviewTitle').focus();
     feedback.textContent = '';
+  }
+
+  function fetchSlot(doctorId, slotId) {
+    return auth.request('/doctors/' + encodeURIComponent(doctorId) + '/availability/' + encodeURIComponent(slotId));
   }
 
   async function loadSlots({ slotId, startsAt } = {}) {
@@ -91,11 +114,11 @@ window.CityHealthAppointments = (() => {
     }
   }
 
-  async function open({ appointment, proposal, doctorId, startsAt, followUpFor } = {}) {
+  async function open({ appointment, proposal, doctorId, startsAt, followUpFor, isCurrent = () => true } = {}) {
     if (booking.open) return;
     try {
       const user = await auth.ensureUser();
-      if (booking.open) return;
+      if (booking.open || !isCurrent()) return;
       if (user?.role !== 'patient') {
         if (user) byId('cityhealthAccountStatus').textContent = 'A patient account is required to book.';
         return;
@@ -116,7 +139,7 @@ window.CityHealthAppointments = (() => {
     feedback.textContent = proposal ? 'Review the time proposed by HealthBook AI.' : '';
     time.fillSelect(timezone);
     date.min = time.localDay(Date.now());
-    const proposedTime = typeof proposal?.starts_at === 'string' ? Date.parse(proposal.starts_at) : startsAt ?? appointment?.startsAt;
+    const proposedTime = startsAt ?? appointment?.startsAt;
     date.value = Number.isFinite(proposedTime) && proposedTime > Date.now() ? time.localDay(proposedTime) : date.min;
     options(specialty, 'Loading specialties…', []);
     options(doctor, 'Choose a doctor', []);
@@ -155,9 +178,12 @@ window.CityHealthAppointments = (() => {
   slot.addEventListener('change', () => { reviewButton.disabled = !slot.value; });
   reviewButton.addEventListener('click', showReview);
   byId('bookingEdit').addEventListener('click', () => { selectionMode(); slot.focus(); });
-  timezone.addEventListener('change', () => {
+  timezone.addEventListener('change', () => time.setZone(timezone.value));
+  window.addEventListener('cityhealth-time-zone', () => {
+    if (!booking.open || saving || committed) return;
     const selected = available.find(item => item.id === slot.value);
-    time.setZone(timezone.value);
+    time.fillSelect(timezone);
+    selectionMode();
     date.min = time.localDay(Date.now());
     if (selected) date.value = time.localDay(selected.startsAt);
     else if (date.value < date.min) date.value = date.min;
@@ -212,5 +238,25 @@ window.CityHealthAppointments = (() => {
 
   function close() { if (booking.open && !saving) booking.close(); }
 
-  return { open, openSelection: selection => open(selection), openProposal: proposal => open({ proposal }), close };
+  async function openProposal(proposal, isCurrent = () => true) {
+    if (booking.open) return;
+    const request = ++openingProposal;
+    const zone = time.displayZone();
+    const current = () => request === openingProposal && zone === time.displayZone() && isCurrent();
+    try {
+      const { slot: canonical } = await fetchSlot(proposal.doctor_id, proposal.slot_id);
+      if (!current()) return;
+      if (proposal.starts_at !== undefined && Date.parse(proposal.starts_at) !== canonical.startsAt) {
+        throw new Error('Slot time does not match.');
+      }
+      await open({ proposal, startsAt: canonical.startsAt, isCurrent: current });
+    } catch {
+      if (current()) {
+        const message = document.getElementById('s4SelectedText');
+        if (message) message.textContent = 'That appointment time could not be verified. Choose an available time.';
+      }
+    }
+  }
+
+  return { open, openSelection: selection => open(selection), openProposal, close };
 })();

@@ -607,15 +607,20 @@
               <i class="ti ti-calendar-event"></i>
               <span id="s4CalMonth">June 2026</span>
             </div>
+            <label class="site-filter" id="s4TimezoneField" hidden>Time zone <select id="s4Timezone"></select></label>
             <!-- Day chips — next 7 days, populated by JS -->
             <div class="cal-days" id="s4CalDays"></div>
             <!-- Time slots for selected day -->
             <div id="s4SlotsWrap">
-              <div class="vf-slots-group">
+              <div class="vf-slots-group" hidden>
                 <div class="vf-slots-label"><i class="ti ti-sun"></i> Morning</div>
                 <div class="vf-slots-row" id="s4MorningSlots"></div>
               </div>
-              <div class="vf-slots-group">
+              <div class="vf-slots-group" hidden>
+                <div class="vf-slots-label"><i class="ti ti-sun-high"></i> Afternoon</div>
+                <div class="vf-slots-row" id="s4AfternoonSlots"></div>
+              </div>
+              <div class="vf-slots-group" hidden>
                 <div class="vf-slots-label"><i class="ti ti-moon"></i> Evening</div>
                 <div class="vf-slots-row" id="s4EveningSlots"></div>
               </div>

@@ -2,6 +2,8 @@
 
 const { Router } = require('express');
 const { HttpError, asyncRoute, requireRole, validateBody, rateLimit } = require('../middleware/security');
+const { bookingTimeZone } = require('../services/booking-time');
+const { accountId } = require('../config');
 
 function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
   const router = Router();
@@ -46,16 +48,9 @@ function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
   router.post('/agent/start', patient, voiceLimit, asyncRoute(async (req, res) => {
     const { roomId, timeZone = 'UTC' } = validateBody(req, ['roomId', 'timeZone']);
     const room = getRoom(req.session, roomId);
-    if (typeof timeZone !== 'string' || !/^[a-zA-Z0-9_+/-]{1,64}$/.test(timeZone)) {
-      throw new HttpError(400, 'Invalid time zone.');
-    }
-    try {
-      room.timeZone = new Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone;
-    } catch {
-      throw new HttpError(400, 'Invalid time zone.');
-    }
     if (room.agentId || room.starting) throw new HttpError(409, 'This voice session already has an agent.');
     if (agent.busy(req.session.user.id)) throw new HttpError(409, 'A voice session is still open or being cleaned up.');
+    room.timeZone = bookingTimeZone(timeZone);
     room.starting = true;
     res.once('close', () => {
       if (!res.writableFinished) agent.stopRoom(room).catch(() => {});
@@ -65,7 +60,9 @@ function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
       if (room.closed || req.session.revoked || room.expiresAt <= clock()) {
         throw new HttpError(409, 'This voice session has ended.');
       }
-      res.status(201).json({ agent_id: room.agentId });
+      res.status(201).json({ agent_id: room.agentId, ...(room.flow === 'booking' && {
+        timeZone: room.timeZone, availabilityVersion: room.schedule.version, localDate: room.schedule.current.localDate,
+      }) });
     } catch (error) {
       room.closed = true;
       throw error;
@@ -78,6 +75,53 @@ function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
       }
     }
   }));
+
+  function bookingRoom(session, id) {
+    const room = getRoom(session, id);
+    if (room.flow !== 'booking' || room.starting || !room.agentId || !room.schedule) {
+      throw new HttpError(409, 'The booking session is still connecting.');
+    }
+    if (room.updatingTime) throw new HttpError(409, 'The booking time zone is being updated.');
+    return room;
+  }
+
+  router.post('/agent/booking-time', patient, voiceLimit, asyncRoute(async (req, res) => {
+    const { roomId, timeZone } = validateBody(req, ['roomId', 'timeZone']);
+    const room = bookingRoom(req.session, roomId);
+    const zone = bookingTimeZone(timeZone);
+    room.updatingTime = true;
+    try {
+      const availabilityVersion = await agent.updateBookingTime(room, req.session.user.id, zone);
+      if (room.closed) throw new HttpError(409, 'This voice session has ended.');
+      res.json({ timeZone: zone, availabilityVersion, localDate: room.schedule.current.localDate });
+    } catch (error) {
+      // A lost upstream response may leave the remote prompt on either version.
+      await agent.stopRoom(room).catch(() => {});
+      req.session.rooms.delete(room.id);
+      throw error;
+    } finally {
+      room.updatingTime = false;
+    }
+  }));
+
+  router.get('/agent/booking-slots', patient, rateLimit(90, 60000, req => req.session.user.id), (req, res) => {
+    const { roomId, doctorId, date } = req.query;
+    if (typeof doctorId !== 'string' || !accountId.test(doctorId) || typeof date !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new HttpError(400, 'Invalid booking availability request.');
+    const room = bookingRoom(req.session, roomId);
+    res.json({
+      slots: agent.bookingSlots(room, doctorId, date, req.session.user.id),
+      timeZone: room.timeZone, availabilityVersion: room.schedule.version,
+    });
+  });
+
+  router.post('/agent/booking-selection', patient, voiceLimit, (req, res) => {
+    const { roomId, doctorId, slotId, startsAt, availabilityVersion } = validateBody(req,
+      ['roomId', 'doctorId', 'slotId', 'startsAt', 'availabilityVersion']);
+    const room = bookingRoom(req.session, roomId);
+    if (availabilityVersion !== room.schedule.version) throw new HttpError(409, 'The booking time zone has changed.');
+    res.json(agent.bookingSelection(room, doctorId, slotId, startsAt, req.session.user.id));
+  });
 
   router.post('/agent/stop', patient, voiceLimit, asyncRoute(async (req, res) => {
     const { roomId } = validateBody(req, ['roomId']);

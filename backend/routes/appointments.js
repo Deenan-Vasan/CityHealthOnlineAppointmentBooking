@@ -72,6 +72,11 @@ function appointmentRoutes({ appointments, consultations, scribe, clock }) {
     if (to <= from || to - from > 31 * day) throw new HttpError(400, 'Date range must be between 1 and 31 days.');
     res.json({ slots: appointments.available(req.params.doctorId, from, to) });
   });
+  router.get('/doctors/:doctorId/availability/:slotId', patient, limit, (req, res) => {
+    const { doctorId, slotId } = req.params;
+    if (!matching(doctorId, accountId) || !matching(slotId, slotPattern)) throw new HttpError(400, 'Invalid appointment slot.');
+    res.json({ slot: appointments.reviewSlot(doctorId, slotId, req.session.user.id) });
+  });
 
   router.post('/admin/doctors/:doctorId/availability', requireRole('administrator'), limit, (req, res) => {
     const { times } = validateBody(req, ['times']);

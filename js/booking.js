@@ -532,6 +532,7 @@ async function startBookingAgent() {
   /* ── Connection banner ── */
   bookingAgent.on('connected', () => {
     document.getElementById('bookingOverlay').dataset.voiceMode = 'live';
+    if (!bookingZoneMatches(agent)) void syncBookingTime();
   });
 
   bookingAgent.on('error', ({ message }) => {
@@ -548,6 +549,7 @@ async function startBookingAgent() {
 async function stopBookingAgent() {
   const agent = bookingAgent;
   bookingAgent = null;
+  bookingTimeSync = null;
   if (agent) {
     bookingStop = agent.stop().finally(() => { bookingStop = null; });
   }
@@ -588,8 +590,23 @@ function handleUISignal(signal) {
   switch (action) {
 
     case 'booking_proposal':
-      if (bookingAgent?.isConnected && typeof signal.doctor_id === 'string' && typeof signal.slot_id === 'string') {
-        window.CityHealthAppointments.openProposal(signal);
+      if (currentBookingSignal(signal) && typeof signal.doctor_id === 'string' && typeof signal.slot_id === 'string') {
+        void openLiveBookingProposal(signal);
+      }
+      break;
+
+    case 'availability_date':
+      if (currentBookingSignal(signal) && typeof signal.doctor_id === 'string' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(signal.local_date)) {
+        const agent = bookingAgent;
+        const request = ++liveDateRequest;
+        void window.CityHealthAuth.request('/directory').then(({ doctors }) => {
+          const doctor = doctors.find(item => item.id === signal.doctor_id);
+          if (!doctor || request !== liveDateRequest || bookingAgent !== agent || !currentBookingSignal(signal)) return;
+          confirmedDoctor = { id: doctor.id, name: doctor.name, spec: doctor.specialty };
+          if (currentStep < 4) goToStep(4);
+          renderCalendar(undefined, signal.local_date);
+        }).catch(() => {});
       }
       break;
 
@@ -870,11 +887,12 @@ function populateDoctorList(specialty, recommendedIdx = 0) {
 
 /* ── Fetch actual slots for confirmed doctor from server ──── */
 async function fetchDoctorSlots(doctorName, specialty, doctorId) {
-  if (!doctorName && !specialty) return false;
+  if (!doctorName && !specialty && !doctorId) return false;
   try {
     const base = (typeof CITYHEALTH_CONFIG !== 'undefined' ? CITYHEALTH_CONFIG.SERVER_URL : '') || '';
     const sp   = specialty || confirmedDoctor.spec || 'General Physician';
-    const res  = await fetch(`${base}/api/doctors?specialty=${encodeURIComponent(sp)}`);
+    const res = await fetch(bookingAgent ? base + '/api/directory' :
+      `${base}/api/doctors?specialty=${encodeURIComponent(sp)}`);
     if (!res.ok) return false;
     const data = await res.json();
     const doctors = data.doctors || [];
@@ -888,11 +906,11 @@ async function fetchDoctorSlots(doctorName, specialty, doctorId) {
           || doctors.find(d => lastToken && d.name.toLowerCase().includes(lastToken))
           || doctors[0];
     if (bookingAgent && !doc) confirmedDoctor.id = null;
-    if (doc && doc.slots) {
+    if (doc && (bookingAgent || doc.slots)) {
       confirmedDoctor.name = doc.name;
       confirmedDoctor.id = doc.id;
-      confirmedDoctor.spec = sp;
-      currentDoctorSlots = doc.slots;
+      confirmedDoctor.spec = doc.specialty || sp;
+      if (doc.slots) currentDoctorSlots = doc.slots;
       if (currentStep === 4) renderCalendar(currentDoctorSlots);
       return true;
     }
@@ -944,9 +962,62 @@ function populateDoctorCard(doc) {
 
 /* ── Calendar widget (screen 4) ──────────────────────────── */
 let selectedCalDay = null;
+let selectedBookingDate;
+let bookingTimeSync;
+let liveDateRequest = 0;
+const slotRows = { morning: 's4MorningSlots', afternoon: 's4AfternoonSlots', evening: 's4EveningSlots' };
 let currentDoctorSlots = { morning: ['10:00 AM','10:30 AM','11:00 AM'], evening: ['5:00 PM','5:30 PM'] };
 
-function renderCalendar(doctorSlots) {
+function bookingZoneMatches(agent) {
+  const zone = window.CityHealthTime.displayZone();
+  return agent.bookingZone && new Intl.DateTimeFormat('en', { timeZone: agent.bookingZone }).resolvedOptions().timeZone ===
+    new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone;
+}
+
+function currentBookingSignal(signal) {
+  return bookingAgent?.isConnected && !bookingTimeSync && bookingZoneMatches(bookingAgent) &&
+    signal.availability_version === bookingAgent.availabilityVersion;
+}
+
+async function openLiveBookingProposal(signal) {
+  const agent = bookingAgent;
+  const isCurrent = () => bookingAgent === agent && currentBookingSignal(signal);
+  if (!isCurrent()) return;
+  try {
+    const canonical = await agent.bookingSelection(signal);
+    if (isCurrent()) await window.CityHealthAppointments.openProposal(canonical, isCurrent);
+  } catch {
+    if (isCurrent()) {
+      if (currentStep === 4) renderCalendar();
+      showBookingBanner('That appointment time is no longer available. Choose a current time.');
+    }
+  }
+}
+
+async function syncBookingTime() {
+  const agent = bookingAgent;
+  if (!agent?.isConnected || bookingTimeSync || (bookingZoneMatches(agent) &&
+      agent.bookingLocalDate === window.CityHealthTime.localDay(Date.now()))) return;
+  const task = (async () => {
+    do {
+      await agent.updateBookingTime(window.CityHealthTime.displayZone());
+    } while (bookingAgent === agent && !bookingZoneMatches(agent));
+    if (bookingAgent === agent) await agent.resumeBookingTime();
+  })();
+  bookingTimeSync = task;
+  if (currentStep === 4) renderCalendar();
+  try {
+    await task;
+  } catch {
+    if (bookingAgent === agent) await agent.stop();
+  } finally {
+    if (bookingTimeSync === task) bookingTimeSync = null;
+    if (bookingAgent === agent && currentStep === 4) renderCalendar();
+    if (bookingAgent === agent && !bookingZoneMatches(agent)) void syncBookingTime();
+  }
+}
+
+function renderCalendar(doctorSlots, requestedDate = selectedBookingDate) {
   if (doctorSlots) currentDoctorSlots = doctorSlots;
   const wrap = document.getElementById('s4CalDays');
   const monthEl = document.getElementById('s4CalMonth');
@@ -954,7 +1025,10 @@ function renderCalendar(doctorSlots) {
 
   wrap.innerHTML = '';
   const live = Boolean(bookingAgent);
-  const today = live ? new Date(window.CityHealthTime.localDay(Date.now()) + 'T00:00:00Z') : new Date();
+  const zoneField = document.getElementById('s4TimezoneField');
+  zoneField.hidden = !live;
+  if (live) window.CityHealthTime.fillSelect(document.getElementById('s4Timezone'));
+  const today = live ? new Date((bookingAgent.bookingLocalDate || window.CityHealthTime.localDay(Date.now())) + 'T00:00:00Z') : new Date();
   const days = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
@@ -978,8 +1052,8 @@ function renderCalendar(doctorSlots) {
     chip.addEventListener('click', () => selectCalendarDay(i));
     wrap.appendChild(chip);
   }
-  // Auto-select today by default. Past slots for today are filtered by renderSlots().
-  selectCalendarDay(0);
+  const offset = live ? (Date.parse(requestedDate + 'T00:00:00Z') - today.getTime()) / 86400000 : 0;
+  selectCalendarDay(Number.isInteger(offset) && offset >= 0 && offset <= 13 ? offset : 0);
 }
 
 function selectCalendarDay(offset) {
@@ -1010,37 +1084,44 @@ function selectCalendarDay(offset) {
 
 let liveSlotRequest = 0;
 async function renderLiveSlots(offset) {
+  const agent = bookingAgent;
   const id = confirmedDoctor.id;
   const version = ++liveSlotRequest;
   const time = window.CityHealthTime;
-  const at = new Date(time.localDay(Date.now()) + 'T00:00:00Z');
+  const at = new Date((agent.bookingLocalDate || time.localDay(Date.now())) + 'T00:00:00Z');
   at.setUTCDate(at.getUTCDate() + offset);
   const day = at.toISOString().slice(0, 10);
-  const range = time.windowFor(day);
+  selectedBookingDate = day;
   const output = document.getElementById('s4SelectedText');
-  const morning = document.getElementById('s4MorningSlots');
-  const evening = document.getElementById('s4EveningSlots');
-  morning.replaceChildren();
-  evening.replaceChildren();
+  const rows = Object.fromEntries(Object.entries(slotRows).map(([period, row]) => [period, document.getElementById(row)]));
+  for (const row of Object.values(rows)) {
+    row.replaceChildren();
+    row.parentElement.hidden = true;
+  }
+  if (bookingTimeSync || (agent?.isConnected && !bookingZoneMatches(agent))) {
+    output.textContent = 'Updating the booking time zone…';
+    return;
+  }
   output.textContent = id ? 'Loading times for ' + day + ' · ' + time.displayZone() + '…' : 'Choose a doctor to see available times.';
   if (!id) return;
   try {
-    const { slots } = await window.CityHealthAuth.request('/doctors/' + encodeURIComponent(id) + '/availability?' + range);
-    if (version !== liveSlotRequest || !bookingAgent || id !== confirmedDoctor.id) return;
-    const hour = new Intl.DateTimeFormat('en', { hour: 'numeric', hourCycle: 'h23', timeZone: time.displayZone() });
-    const matching = slots.filter(slot => time.localDay(slot.startsAt) === day);
-    for (const slot of matching) {
-      const startsAt = new Date(slot.startsAt);
+    const { slots, availabilityVersion } = await agent.bookingSlots(id, day);
+    if (version !== liveSlotRequest || bookingAgent !== agent || id !== confirmedDoctor.id ||
+        !currentBookingSignal({ availability_version: availabilityVersion })) return;
+    for (const slot of slots) {
       const control = document.createElement('button');
       control.type = 'button';
       control.className = 'vf-slot';
-      control.textContent = time.format(slot.startsAt, true);
-      control.addEventListener('click', () => window.CityHealthAppointments.openProposal({
-        doctor_id: id, slot_id: slot.id, starts_at: startsAt.toISOString(),
+      control.dataset.slotId = slot.id;
+      control.textContent = slot.localTime + ' · UTC' + slot.utcOffset;
+      control.addEventListener('click', () => openLiveBookingProposal({
+        doctor_id: id, slot_id: slot.id, starts_at: slot.starts_at,
+        availability_version: availabilityVersion,
       }));
-      (Number(hour.format(startsAt)) < 12 ? morning : evening).append(control);
+      rows[slot.period].append(control);
+      rows[slot.period].parentElement.hidden = false;
     }
-    output.textContent = matching.length ? 'Choose an available time · ' + time.displayZone() : 'No slots available on this date.';
+    output.textContent = slots.length ? 'Choose an available time · ' + time.displayZone() : 'No slots available on this date.';
   } catch {
     if (version === liveSlotRequest && bookingAgent) output.textContent = 'Availability could not load.';
   }
@@ -1087,9 +1168,9 @@ function renderSlots(slots) {
       el.textContent = t;
       row.appendChild(el);
     });
+    row.parentElement.hidden = !row.childElementCount;
   };
-  renderRow('s4MorningSlots', slots.morning);
-  renderRow('s4EveningSlots', slots.evening);
+  for (const [period, id] of Object.entries(slotRows)) renderRow(id, slots[period]);
 }
 
 /* ── updateSlotDate is now replaced by renderCalendar ────── */
@@ -1590,6 +1671,7 @@ async function closeBookingFlow() {
 }
 
 function resetBookingScreens() {
+  selectedBookingDate = undefined;
   symptomMentionText = '';
   lastUserText = '';
   liveSlotRequest++;
@@ -1653,9 +1735,9 @@ document.addEventListener('DOMContentLoaded', () => {
     window.cityHealthAgent?.stop();
   });
 
-  window.addEventListener('cityhealth-time-zone', () => {
-    if (bookingAgent && currentStep === 4) renderCalendar();
-  });
+  window.addEventListener('cityhealth-time-zone', syncBookingTime);
+  setInterval(syncBookingTime, 15000);
+  document.getElementById('s4Timezone').addEventListener('change', event => window.CityHealthTime.setZone(event.target.value));
 
   /* Open triggers */
   ['navBookBtn','heroFindBtn','ctaFindBtn','ctaBookBtn','widgetBookBtn'].forEach(id => {

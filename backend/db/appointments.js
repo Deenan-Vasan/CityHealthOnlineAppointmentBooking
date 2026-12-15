@@ -22,12 +22,13 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
     FROM doctors d JOIN users u ON d.user_id=u.id JOIN specialties s ON s.id=d.specialty_id
     WHERE u.active=1 AND u.id=?`, id);
 
-  function available(doctorId, from, to, limit = 2000) {
+  function available(doctorId, from, to, limit = 2000, patientId = null) {
     return db.all(`SELECT v.id,v.starts_at AS startsAt,v.ends_at AS endsAt FROM availability v
       JOIN users u ON u.id=v.doctor_id WHERE v.doctor_id=? AND u.active=1
       AND v.starts_at>=? AND v.starts_at<? AND v.starts_at>?
-      AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.slot_id=v.id AND a.status<>'cancelled')
-      ORDER BY v.starts_at LIMIT ?`, doctorId, from, to, clock(), limit);
+      AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.status<>'cancelled'
+        AND (a.slot_id=v.id OR (a.patient_id=? AND a.starts_at=v.starts_at)))
+      ORDER BY v.starts_at LIMIT ?`, doctorId, from, to, clock(), patientId, limit);
   }
 
   function addSlots(actor, doctorId, times) {
@@ -67,6 +68,12 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
       (slot_id=? OR (patient_id=? AND starts_at=?))`, slotId, patientId, slot.startsAt)) {
       throw new HttpError(409, 'This appointment time is unavailable.');
     }
+    return slot;
+  }
+
+  function reviewSlot(doctorId, slotId, patientId) {
+    const slot = slotFor(slotId, patientId);
+    if (slot.doctorId !== doctorId) throw new HttpError(409, 'This appointment time is unavailable.');
     return slot;
   }
 
@@ -131,7 +138,7 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
       WHERE appointment_id=? ORDER BY id`, id);
   }
 
-  return { find, owned, list, changes, specialties, doctors, doctor, available, addSlots, reserve, change, finish };
+  return { find, owned, list, changes, specialties, doctors, doctor, available, reviewSlot, addSlots, reserve, change, finish };
 }
 
 module.exports = { createAppointmentRepository, halfHour };

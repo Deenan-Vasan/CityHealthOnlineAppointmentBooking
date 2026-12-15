@@ -43,6 +43,7 @@ test('an AI slot proposal only preselects availability and confirmation waits on
   const window = new EventTarget();
   const requested = [];
   let acknowledgeReservation;
+  let availableForReview = true;
   const startsAt = Date.now() + 86400000;
   window.CityHealthAuth = {
     ensureUser: async () => ({ role: 'patient', id: 'synthetic-user' }),
@@ -51,6 +52,10 @@ test('an AI slot proposal only preselects availability and confirmation waits on
       requested.push({ endpoint, body });
       if (endpoint === '/directory') return { doctors: [{ id: 'synthetic-doc', name: 'Synthetic Doctor', specialtyId: 'general' }] };
       if (endpoint === '/specialties') return { specialties: [{ id: 'general', name: 'General' }] };
+      if (endpoint.endsWith('/availability/slot-fixture')) {
+        if (!availableForReview) throw new Error('Unavailable');
+        return { slot: { id: 'slot-fixture', startsAt } };
+      }
       if (endpoint.startsWith('/doctors/')) return { slots: [{ id: 'slot-fixture', startsAt }] };
       if (endpoint === '/appointments') return new Promise(resolve => { acknowledgeReservation = resolve; });
       throw new Error('Unexpected browser request');
@@ -61,6 +66,14 @@ test('an AI slot proposal only preselects availability and confirmation waits on
   });
   vm.runInContext(fs.readFileSync(require.resolve('../js/time.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(require.resolve('../js/appointments.js'), 'utf8'), context);
+  window.CityHealthTime.setZone('Asia/Calcutta');
+  const proposal = { doctor_id: 'synthetic-doc', slot_id: 'slot-fixture', starts_at: new Date(startsAt).toISOString() };
+  availableForReview = false;
+  await window.CityHealthAppointments.openProposal(proposal);
+  assert.equal(document.getElementById('manualBooking').open, false);
+  availableForReview = true;
+  await window.CityHealthAppointments.openProposal({ ...proposal, starts_at: new Date(startsAt + 60000).toISOString() });
+  assert.equal(document.getElementById('manualBooking').open, false);
   await window.CityHealthAppointments.openProposal({
     doctor_id: 'synthetic-doc', slot_id: 'slot-fixture', starts_at: new Date(startsAt).toISOString(),
   });
@@ -70,7 +83,10 @@ test('an AI slot proposal only preselects availability and confirmation waits on
   assert.doesNotMatch(feedback.textContent, /Confirmed/);
 
   document.getElementById('bookingReviewButton').dispatchEvent(new Event('click'));
+  await flush();
   assert.ok(requested.every(request => request.body === undefined));
+  assert.equal(document.getElementById('bookingReview').hidden, false);
+  assert.match(document.getElementById('bookingReviewDetails').textContent, /GMT\+5:30/);
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   await flush();
   assert.equal(requested.at(-1).endpoint, '/appointments');
@@ -168,4 +184,44 @@ test('the scripted booking calendar can highlight a slot beyond tomorrow', () =>
   vm.runInContext(fs.readFileSync(require.resolve('../js/booking.js'), 'utf8'), context);
   vm.runInContext("selectedCalDay = 2; highlightSlot('3:30 PM');", context);
   assert.match(selected.textContent, /3:30 PM selected/);
+});
+
+test('the live calendar groups the backend slots and discards a superseded availability response', async () => {
+  const elements = new Map();
+  const document = {
+    addEventListener() {},
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, Object.assign(new Element(), { parentElement: {}, children: [],
+        replaceChildren() { this.children = []; }, append(child) { this.children.push(child); } }));
+      return elements.get(id);
+    },
+    createElement: () => Object.assign(new Element(), { dataset: {} }),
+  };
+  const zone = 'Asia/Kolkata';
+  const requests = [];
+  const window = { CityHealthTime: { displayZone: () => zone, localDay: () => '2026-12-16' } };
+  const agent = {
+    bookingZone: zone, bookingLocalDate: '2026-12-16', isConnected: true, availabilityVersion: 1,
+    bookingSlots(doctor, day) { return new Promise(resolve => requests.push({ doctor, day, resolve })); },
+  };
+  const context = vm.createContext({ document, window, agent, URLSearchParams });
+  vm.runInContext(fs.readFileSync(require.resolve('../js/booking.js'), 'utf8'), context);
+  vm.runInContext("bookingAgent = agent; confirmedDoctor.id = 'doctor';", context);
+  const first = vm.runInContext('renderLiveSlots(0)', context);
+  const second = vm.runInContext('renderLiveSlots(1)', context);
+  assert.deepEqual(requests.map(({ day }) => day), ['2026-12-16', '2026-12-17']);
+  requests[1].resolve({ availabilityVersion: 1, slots: [
+    { id: 'correct-slot', localTime: '2:00 PM', utcOffset: '+05:30', period: 'afternoon' },
+  ] });
+  await second;
+  requests[0].resolve({ availabilityVersion: 1, slots: [
+    { id: 'stale-slot', localTime: '5:00 PM', utcOffset: '+05:30', period: 'evening' },
+  ] });
+  await first;
+  const afternoon = document.getElementById('s4AfternoonSlots');
+  assert.equal(afternoon.parentElement.hidden, false);
+  assert.equal(afternoon.children[0].textContent, '2:00 PM · UTC+05:30');
+  assert.equal(afternoon.children[0].dataset.slotId, 'correct-slot');
+  assert.equal(document.getElementById('s4MorningSlots').parentElement.hidden, true);
+  assert.equal(document.getElementById('s4EveningSlots').parentElement.hidden, true);
 });

@@ -6,7 +6,7 @@ window.CityHealthTime = (() => {
   const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
   function valid(zone) {
-    if (typeof zone !== 'string' || !zone || zone.length > 80) return false;
+    if (typeof zone !== 'string' || !/^[A-Za-z0-9_+/-]{1,80}$/.test(zone) || /^[+-]/.test(zone)) return false;
     try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; }
     catch { return false; }
   }

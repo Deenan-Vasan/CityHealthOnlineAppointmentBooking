@@ -35,6 +35,7 @@ class CityHealthAgora {
     this._remoteAudio = new Map();
     this._publications = new Map();
     this._audioSuspended = false;
+    this._bookingTimePending = false;
     this._avatarVideoTrack = null; // Anam avatar remote video track
     this._avatarUid = null;
     this._avatarVideoContainer = null;
@@ -120,10 +121,13 @@ class CityHealthAgora {
       if (this._cancelled) return false;
       const startup = await this._post('/api/agent/start', {
         roomId: this._roomId,
-        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        timeZone: window.CityHealthTime?.displayZone() || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       });
       if (this._cancelled) return false;
       if (typeof startup?.agent_id !== 'string' || !startup.agent_id) throw new Error('Agent was not confirmed.');
+      this.bookingZone = startup.timeZone;
+      this.availabilityVersion = startup.availabilityVersion;
+      this.bookingLocalDate = startup.localDate;
       this._connected = true;
       this._setState('listening');
       this._emit('connected');
@@ -192,13 +196,44 @@ class CityHealthAgora {
   async setMicMuted(muted) {
     this._micMuted = muted;
     if (this._localTrack) {
-      try { await this._localTrack.setMuted(muted); }
+      try { await this._localTrack.setMuted(muted || this._bookingTimePending); }
       catch {
         if (!this._cancelled && this._localTrack) this._emit('error', { message: 'Could not change the microphone state.' });
         return;
       }
     }
     this._emit('mic-muted', { muted });
+  }
+
+  bookingSlots(doctorId, date) {
+    const query = new URLSearchParams({ roomId: this._roomId, doctorId, date });
+    return window.CityHealthAuth.request('/agent/booking-slots?' + query);
+  }
+
+  bookingSelection({ doctor_id, slot_id, starts_at, availability_version }) {
+    return this._post('/api/agent/booking-selection', {
+      roomId: this._roomId, doctorId: doctor_id, slotId: slot_id, startsAt: starts_at,
+      availabilityVersion: availability_version,
+    });
+  }
+
+  async updateBookingTime(timeZone) {
+    this._bookingTimePending = true;
+    this._pendingChunks.clear();
+    this._refreshRemoteAudio();
+    await this._localTrack?.setMuted(true);
+    const context = await this._post('/api/agent/booking-time', { roomId: this._roomId, timeZone });
+    if (this._cancelled) return;
+    this.bookingZone = context.timeZone;
+    this.availabilityVersion = context.availabilityVersion;
+    this.bookingLocalDate = context.localDate;
+  }
+
+  async resumeBookingTime() {
+    if (this._cancelled) return;
+    this._bookingTimePending = false;
+    this._refreshRemoteAudio();
+    await this._localTrack?.setMuted(this._micMuted);
   }
 
   /** Current mic mute state */
@@ -389,7 +424,7 @@ class CityHealthAgora {
 
     // Accept transcripts and UI signals only from the assigned agent UID.
     c.on('stream-message', (uid, data) => {
-      if (!current() || String(uid) !== String(this._agentUid)) return;
+      if (!current() || this._bookingTimePending || String(uid) !== String(this._agentUid)) return;
       this._handleStreamMessage(data);
     });
 
@@ -437,7 +472,7 @@ class CityHealthAgora {
     // and SDK autoplay recovery uses the same stop-before-play path.
     const avatar = this._remoteAudio.get(this._avatarUid);
     const agent = this._remoteAudio.get(String(this._agentUid));
-    const track = this._cancelled || this._audioSuspended ? null : avatar ?? agent ?? null;
+    const track = this._cancelled || this._audioSuspended || this._bookingTimePending ? null : avatar ?? agent ?? null;
     if (!retry && track === this._remoteTrack) return;
     this._stopVolumeMonitor();
     try { this._remoteTrack?.stop(); }
@@ -650,6 +685,7 @@ class CityHealthAgora {
     this._agentUid    = null;
     this._connected   = false;
     this._audioSuspended = false;
+    this._bookingTimePending = false;
     this._micMuted    = false;
     this._channelName = null;
     this._setState('idle');
@@ -662,7 +698,8 @@ class CityHealthAgora {
     const controller = new AbortController();
     const starting = path === '/api/agent/start';
     if (starting) this._startupRequest = controller;
-    const timeout = starting ? (this._cfg.AGENT_START_TIMEOUT_MS ?? 60000) + 25000 : 15000;
+    const timeout = starting ? (this._cfg.AGENT_START_TIMEOUT_MS ?? 60000) + 25000 :
+      path === '/api/agent/booking-time' ? 25000 : 15000;
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
       const res = await fetch(this._cfg.SERVER_URL + path, {

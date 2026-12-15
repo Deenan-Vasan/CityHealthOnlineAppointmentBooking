@@ -8,12 +8,14 @@ const { createApp } = require('../backend/app');
 const { loadConfig } = require('../backend/config');
 const { hashPassword } = require('../backend/services/auth');
 const { canAccessAppointment } = require('../backend/services/rtc');
+const { createStore } = require('../backend/db/store');
+const { localClock } = require('../backend/services/booking-time');
 
 const origin = 'https://cityhealth.test';
 const syntheticPassword = 'fixture password for test only';
 const transportCalls = [];
 const logs = [];
-let server, base, config, ownerCookie, otherCookie, room;
+let server, base, config, ownerCookie, otherCookie, room, store, slotStart;
 let now = Date.now();
 let upstreamFailure = false;
 let pendingJoin;
@@ -80,14 +82,18 @@ before(async () => {
     ANAM_API_KEY: 'fixture-anam', ANAM_AVATAR_ID: 'fixture-avatar',
   });
   const logger = { warn: (...items) => logs.push(items), error: (...items) => logs.push(items) };
-  server = createApp({ config, transport: mockTransport, logger, clock: () => now }).listen(0, '127.0.0.1');
+  store = createStore({ clock: () => now, developmentAccounts: config.accounts });
+  slotStart = new Date(now).setUTCHours(8, 30, 0, 0) + 86400000;
+  store.appointments.addSlots(null, 'user-2', [slotStart]);
+  server = createApp({ config, store, transport: mockTransport, logger, clock: () => now }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   base = 'http://127.0.0.1:' + server.address().port;
 });
 
-after(() => {
+after(async () => {
   server?.closeAllConnections();
-  return server ? new Promise(resolve => server.close(resolve)) : undefined;
+  if (server) await new Promise(resolve => server.close(resolve));
+  store?.close();
 });
 
 test('allowlisted site assets and manual roster work; backend and legacy paths do not', async () => {
@@ -190,7 +196,10 @@ test('agent REST integration preserves providers, uses service-specific tokens, 
   assert.equal((await request('/api/agent/start', { cookie: otherCookie, body: start })).status, 404);
   const result = await request('/api/agent/start', { cookie: ownerCookie, body: start });
   assert.equal(result.status, 201);
-  assert.deepEqual(await result.json(), { agent_id: 'agent-fixture' });
+  assert.deepEqual(await result.json(), {
+    agent_id: 'agent-fixture', timeZone: new Intl.DateTimeFormat('en', { timeZone: 'Asia/Kolkata' }).resolvedOptions().timeZone,
+    availabilityVersion: 1, localDate: localClock('Asia/Kolkata')(now).localDate,
+  });
   const call = transportCalls.find(entry => entry.url.endsWith('/join'));
   assert.equal(call.options.headers.Authorization, 'Basic ' + Buffer.from('fixture-customer:fixture-basic-secret').toString('base64'));
   assert.equal(call.options.redirect, 'error');
@@ -205,6 +214,48 @@ test('agent REST integration preserves providers, uses service-specific tokens, 
   assert.deepEqual(rtcPayload(properties.avatar.params.agora_token),
     { channel: room.channel, uid: String(room.avatarUid), seconds: 3600 });
   assert.equal(properties.llm.params.model, 'gpt-4o');
+  const local = localClock('Asia/Kolkata')(slotStart);
+  const slotPath = '/api/agent/booking-slots?' + new URLSearchParams({
+    roomId: room.roomId, doctorId: 'user-2', date: local.localDate,
+  });
+  const localized = await (await request(slotPath, { cookie: ownerCookie })).json();
+  const [slot] = localized.slots;
+  assert.deepEqual({ localTime: slot.localTime, period: slot.period, utcOffset: slot.utcOffset },
+    { localTime: '2:00 PM', period: 'afternoon', utcOffset: '+05:30' });
+  assert.equal(slot.starts_at, new Date(slotStart).toISOString());
+  assert.ok(properties.llm.system_messages[0].content.includes(JSON.stringify([
+    slot.localTime, slot.period, slot.utcOffset, slot.id, slot.starts_at,
+  ])));
+  assert.equal((await request(slotPath, { cookie: otherCookie })).status, 404);
+  const updatePath = '/api/agent/booking-time';
+  const changeZone = { roomId: room.roomId, timeZone: 'Asia/Tokyo' };
+  assert.equal((await request(updatePath, { cookie: otherCookie, body: changeZone })).status, 404);
+  const updated = await request(updatePath, { cookie: ownerCookie, body: changeZone });
+  assert.equal(updated.status, 200);
+  assert.equal((await updated.json()).availabilityVersion, 2);
+  const update = transportCalls.find(entry => entry.url.endsWith('/agents/agent-fixture/update'));
+  assert.match(JSON.parse(update.options.body).properties.llm.system_messages[0].content, /"5:30 PM","evening","\+09:00"/);
+  const changed = await (await request(slotPath, { cookie: ownerCookie })).json();
+  assert.equal(changed.slots[0].id, slot.id);
+  assert.equal(changed.slots[0].localTime, '5:30 PM');
+  assert.equal(changed.slots[0].period, 'evening');
+  const selection = { roomId: room.roomId, doctorId: 'user-2', slotId: slot.id,
+    startsAt: slot.starts_at, availabilityVersion: 2 };
+  const selectSlot = body => request('/api/agent/booking-selection', { cookie: ownerCookie, body });
+  assert.equal((await selectSlot({ ...selection, availabilityVersion: 1 })).status, 409);
+  assert.equal((await selectSlot({ ...selection, startsAt: new Date(slotStart + 60000).toISOString() })).status, 409);
+  assert.deepEqual(await (await selectSlot(selection)).json(),
+    { doctor_id: 'user-2', slot_id: slot.id, starts_at: slot.starts_at });
+  const reviewPath = '/api/doctors/user-2/availability/' + slot.id;
+  assert.deepEqual((await (await request(reviewPath, { cookie: ownerCookie })).json()).slot,
+    { id: slot.id, doctorId: 'user-2', startsAt: slot.startsAt, endsAt: slot.endsAt });
+  const reserve = await request('/api/appointments', { cookie: otherCookie, body: { slotId: slot.id } });
+  assert.equal(reserve.status, 201);
+  assert.equal((await reserve.json()).appointment.startsAt, slotStart);
+  assert.equal((await request(reviewPath, { cookie: ownerCookie })).status, 409);
+  assert.equal((await selectSlot(selection)).status, 409);
+  assert.deepEqual((await (await request(slotPath, { cookie: ownerCookie })).json()).slots, []);
+  assert.equal((await request('/api/appointments', { cookie: ownerCookie, body: { slotId: slot.id } })).status, 409);
   assert.deepEqual(properties.llm.predefined_tools, ['_publish_message']);
   assert.equal(properties.tts.vendor, 'murf');
   assert.equal(properties.tts.params.model, 'FALCON');
