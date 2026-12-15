@@ -6,13 +6,13 @@ const { bookingTimeZone } = require('../services/booking-time');
 const { accountId } = require('../config');
 const { createVoiceBooking } = require('../services/voice-booking');
 
-function voiceRoutes({ rtc, agent, appointments, prepareConsultation, clock, appId, voiceEnabled }) {
+function voiceRoutes({ rtc, agent, appointments, notifications, prepareConsultation, clock, appId, voiceEnabled }) {
   const router = Router();
   const patient = requireRole('patient');
   const voiceLimit = rateLimit(30, 60 * 1000, req => req.session.user.id);
   const roomIdPattern = /^[a-f0-9]{32}$/;
   const proposalPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-  const voiceBooking = createVoiceBooking({ appointments, prepareConsultation, agent, clock });
+  const voiceBooking = createVoiceBooking({ appointments, prepareConsultation, agent, notifications, clock });
   const flows = ['widget', 'booking'];
 
   function checkedProposalId(id) {
@@ -173,7 +173,7 @@ function voiceRoutes({ rtc, agent, appointments, prepareConsultation, clock, app
   router.get('/agent/booking-result/:proposalId', patient, voiceLimit, (req, res) => {
     const appointment = appointments.voiceBooking(req.session.user, checkedProposalId(req.params.proposalId));
     if (!appointment) throw new HttpError(404, 'No reservation was found for this review.');
-    res.json({ appointment });
+    res.json(voiceBooking.result(appointment));
   });
 
   router.post('/agent/booking-reconcile', patient, voiceLimit, (req, res) => {
@@ -185,7 +185,9 @@ function voiceRoutes({ rtc, agent, appointments, prepareConsultation, clock, app
     // Once read here, fence a late confirmation of an uncommitted proposal.
     const room = req.session.rooms.get(roomId);
     if (!appointment && room?.proposal?.id === id) room.proposal = null;
-    res.json({ appointment: appointment ?? null });
+    const sameRoom = room?.completedProposalId === id;
+    res.json(appointment ? { ...voiceBooking.result(appointment), announced: Boolean(sameRoom && room.bookingAnnounced),
+      announcementPending: Boolean(sameRoom && room.bookingAnnouncement && room.bookingAnnounced === undefined) } : { appointment: null });
   });
 
   router.post('/agent/stop', patient, voiceLimit, asyncRoute(async (req, res) => {

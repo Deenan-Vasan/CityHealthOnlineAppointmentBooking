@@ -708,6 +708,7 @@
               <h3 id="voiceBookingReviewTitle">Review your appointment</h3>
               <dl id="voiceBookingReviewDetails"></dl>
               <p id="voiceBookingReviewStatus" role="status"></p>
+              <a id="voiceBookingReviewPreferences" href="/dashboard#mobileContactPanel" target="_blank" rel="noopener" hidden>Notification preferences</a>
               <div class="site-actions">
                 <button type="button" class="btn btn-primary" id="voiceBookingConfirm">Confirm appointment</button>
                 <button type="button" class="btn btn-outline" id="voiceBookingChange">Change selection</button>
@@ -760,7 +761,13 @@
           <section class="vf-context-card voice-review" id="s5VoiceCard" aria-labelledby="voiceBookingResultTitle" hidden>
             <h2 id="voiceBookingResultTitle">Appointment confirmed</h2>
             <dl id="voiceBookingResultDetails"></dl>
-            <button type="button" class="btn btn-outline" id="voiceBookingDone">Done</button>
+            <dl id="voiceBookingNotifications" aria-label="Notification status"></dl>
+            <a id="voiceBookingPreferences" href="/dashboard#mobileContactPanel" hidden>Notification preferences</a>
+            <div class="site-actions">
+              <button type="button" class="btn btn-outline" id="voiceBookingView">View appointment</button>
+              <a class="btn btn-outline" href="/dashboard">Go to dashboard</a>
+              <button type="button" class="btn btn-primary" id="voiceBookingDone">Finish consultation with HealthBook AI</button>
+            </div>
           </section>
 
           <!-- Confirmation card (replaces DB card) -->

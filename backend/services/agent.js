@@ -287,7 +287,7 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
       ' through _publish_message. For a decline or requested change, send ' +
       JSON.stringify({ type: 'ui_signal', action: 'booking_decline', proposal_id: id }) +
       ' before continuing. Do not accept a bare yes or a sentence that mentions the command. These signals are silent. The server will speak the actual booking outcome. ' +
-      'Do not pronounce the proposal ID or announce the booking outcome yourself.' });
+      'Do not pronounce the proposal ID or announce the booking outcome or any notification status yourself.' });
     await request('update', '/agents/' + room.agentId + '/update', {
       method: 'POST', payload: { properties: { token: rtc.sign(room, 'agent'), llm: { system_messages: messages } } },
     });

@@ -72,11 +72,11 @@ function templateSpec(config, template, registry) {
   return definition;
 }
 
-function makeTemplate(config, template, definition, appointment, replies) {
-  const date = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: config.timeZone }).format(appointment.startsAt);
+function makeTemplate(config, template, definition, appointment, replies, timeZone = config.timeZone) {
+  const date = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone }).format(appointment.startsAt);
   const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
-    timeZone: config.timeZone }).format(appointment.startsAt);
-  const values = { bookingId: appointment.id, doctorName: appointment.doctorName, appointmentDate: date,
+    timeZone }).format(appointment.startsAt);
+  const values = { patientName: appointment.patientName, bookingId: appointment.id, doctorName: appointment.doctorName, appointmentDate: date,
     appointmentTime: time, consultationType: 'Online consultation', dashboardUrl: config.dashboardUrl };
   const parameters = definition.parameters.map(field => ({ type: 'text', text: values[field] }));
   if (parameters.some(item => typeof item.text !== 'string' || !item.text.trim() || item.text.length > 200 ||

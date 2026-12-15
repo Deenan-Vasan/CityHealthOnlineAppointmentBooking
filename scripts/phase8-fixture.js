@@ -10,7 +10,7 @@ const template = { body: 'Booking {{1}} is coming up. Sign in at {{2}}.', parame
 async function reminderFixture(t, options = {}) {
   const f = await voiceFixture(t, { ...options, starts: options.starts || appointment, leadMs: options.leadMs || hour * 25,
     liveMock: options.liveMock ?? true, extraTemplates: {
-      cityhealth_appointment_reminder: template, cityhealth_consultation_join: template, cityhealth_followup_reminder: template,
+      cityhealth_appointment_reminder: template, cityhealth_consultation_join: template, cityhealth_followup_reminder: template, ...options.extraTemplates,
     },
     env: { CITYHEALTH_REMINDERS_ENABLED: 'true', CITYHEALTH_REMINDERS_DRY_RUN: 'true', ...options.env },
   });

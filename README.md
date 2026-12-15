@@ -412,3 +412,28 @@ Patients see the schedule, confirmed attendance, and follow-up bookings on their
 ### Verification and deployment
 
 Run `npm test` and `npm audit`. Run `node scripts/phase8-browser.js` with `CITYHEALTH_PLAYWRIGHT` set to Playwright Core and `CITYHEALTH_CHROME` to a Chromium executable. The tests use synthetic appointments and mocked providers. The scheduler is intended to run with the application and both channel workers using the same SQLite database. Before enabling production delivery, validate the Phase 6 approved Utility templates and Phase 7 provisioned relay, calling configuration, and jurisdiction-specific controls. Review health and suppressed counts and keep delivery credentials on the server. Automated tests place no PSTN calls and send no live WhatsApp messages.
+
+## HealthBook AI booking and notification results
+
+The booking review reads the authenticated patient's current notification readiness. The readiness response exposes verification, channel consent, provider configuration, dry-run and scheduler flags. The review can link to **Notification preferences** without pausing booking. Contact details and verification codes stay in the account flow.
+
+The patient can say **Confirm this appointment** after HealthBook reads the current proposal, or use the accessible confirmation button. The server checks the proposal, patient, availability version and slot before committing. The same appointment history trigger creates the WhatsApp confirmation outbox row for voice and manual reservations. The scheduler uses the existing appointment revision and plans jobs against the configured offsets. Confirmation retries and lost-response reconciliation read the persisted Booking ID and notification state. Notification planning, template checks and delivery can fail independently of the committed reservation.
+
+After the commit, the backend uses Agora Engine v2's speak endpoint to read the actual appointment, patient-local time and Booking ID. The announcement uses the committed outbox state and eligible reminder jobs. It distinguishes simulation from actual delivery and conditions calling on attendance and delivery rules. Step 5 shows the appointment and current notification states, with links to the appointment and dashboard. The browser briefly refreshes delivery status and allows the patient to finish the voice session. [Agora Voice Agent REST API](https://docs.agora.io/en/api-reference/api-ref/conversational-ai?versionFallback=1)
+
+| Status | Meaning |
+|---|---|
+| Queued or submitting | The local outbox is waiting or a send is in progress. |
+| Provider accepted | Vobiz accepted the request. The recipient's delivery still awaits a receipt. |
+| Sent, delivered or read | A verified provider update reported the corresponding state. |
+| Awaiting template verification or approved template unavailable | The verified destination is eligible and the worker still needs a matching approved Utility template. |
+| Scheduled | The active appointment revision has an eligible reminder job and an open delivery window. Attendance confirmation can suppress a planned call. |
+| Dry-run | The applicable scheduler or provider worker simulates the notification without sending a message or dialing. |
+| Disabled, not enabled or verification required | The deployment or scheduler is disabled, consent is off, or the destination still requires verification. |
+| Failed, skipped, expired or delivery unverified | The delivery failed definitively, was suppressed, missed its window, or has an unknown provider outcome. |
+
+The default timeline is a WhatsApp confirmation immediately after booking, a WhatsApp appointment reminder 24 hours before, an AI voice reminder two hours before if attendance remains unconfirmed, and a WhatsApp join reminder 15 minutes before. A doctor-approved summary can create a generic availability message. Short-notice bookings skip missed thresholds and may still qualify for a join reminder. The durable scheduler and provider workers check consent, verification, deadlines, patient-local voice quiet hours, attendance, pause and emergency stop. Rescheduling and cancellation invalidate jobs for the obsolete revision.
+
+Use an isolated synthetic snapshot and the tests in `test/voice-booking-notifications.test.js` for the delivery and scheduler scenarios. An operator dry run uses the existing per-provider and scheduler dry-run flags with the applicable workers enabled for the isolated environment. Synthetic account destinations remain barred from live delivery. Verify the outbox state and absence of outbound network calls with mocks. Keep the live HealthBook booking test on Agora Web RTC with notification delivery disabled.
+
+Live WhatsApp delivery requires an approved `cityhealth_appointment_confirmation` Utility template in the configured WABA and language, with matching text, parameters and buttons. The reviewed appointment fields are patient name, Booking ID, doctor name, local date, local time with zone and consultation type. Patient name is allowed for this confirmation template only and is sent only when the approved definition includes it. Existing reviewed dashboard links remain supported. Live AI reminder calls require an authorized Agora PSTN Gateway project, Vobiz SIP termination and caller ID, signed callback relay, allowed destinations and verified consent. Production account verification still requires separately provisioned SMS or WhatsApp authentication-template delivery. Provider activation requires an authorized acceptance run. [Vobiz WhatsApp template reference](https://www.vobiz.ai/docs/whatsapp/api/templates) · [Agora SIP trunk setup](https://docs.agora.io/en/ai/studio/deploy/sip-trunk)

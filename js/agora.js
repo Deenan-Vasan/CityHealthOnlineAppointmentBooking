@@ -229,6 +229,10 @@ class CityHealthAgora {
     return this._post('/api/agent/booking-reconcile', { roomId: this._roomId, proposalId });
   }
 
+  bookingResult(proposalId) {
+    return window.CityHealthAuth.request('/agent/booking-result/' + encodeURIComponent(proposalId));
+  }
+
   get remoteSpeechAudible() { return (this._remoteTrack?.getVolumeLevel() ?? 0) > 0.01; }
 
   async updateBookingTime(timeZone) {

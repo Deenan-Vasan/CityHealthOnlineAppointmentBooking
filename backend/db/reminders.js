@@ -23,6 +23,25 @@ function reminderRepository(db, clock, config) {
       AND (owner=? OR owner_until IS NULL OR owner_until<=?)`, owner, now + config.leaseMs, now, owner, now).changes > 0;
   }
 
+  function plan(revision, now) {
+    for (const item of reminderTimeline(revision, config.offsets)) {
+      const missed = item.missed || item.expiry <= now;
+      const key = 'p8:' + revision.revision + ':' + item.kind + ':' + item.channel + ':' + item.offset;
+      db.run(`INSERT INTO reminder_jobs(revision,kind,channel,offset_minutes,event_key,due_at,expires_at,next_at,status,reason,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, revision.revision, item.kind, item.channel, item.offset, key,
+      item.due, item.expiry, item.due, missed ? 'expired' : 'pending', missed ? 'threshold_missed' : null, now);
+    }
+    db.run('UPDATE reminder_revisions SET planned=1 WHERE revision=?', revision.revision);
+  }
+
+  function bookingJobs(booking, patient, planNow = false) {
+    if (planNow) db.transaction(() => {
+      const revision = current(booking);
+      if (revision?.patient_id === patient && !revision.planned && enabled()) plan(revision, clock());
+    });
+    return db.all(projecting + ` WHERE r.booking_id=? AND r.patient_id=? AND r.active=1 ORDER BY j.due_at,j.id`, booking, patient);
+  }
+
   function begin() {
     return db.transaction(() => {
       const now = clock();
@@ -32,14 +51,7 @@ function reminderRepository(db, clock, config) {
         WHERE status IN ('pending','leased') AND expires_at<=?`, now, now);
       if (!enabled()) return false;
       for (const revision of db.all(`SELECT * FROM reminder_revisions WHERE active=1 AND planned=0 ORDER BY revision LIMIT ?`, planLimit)) {
-        for (const item of reminderTimeline(revision, config.offsets)) {
-          const missed = item.missed || item.expiry <= now;
-          const key = 'p8:' + revision.revision + ':' + item.kind + ':' + item.channel + ':' + item.offset;
-          db.run(`INSERT INTO reminder_jobs(revision,kind,channel,offset_minutes,event_key,due_at,expires_at,next_at,status,reason,updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, revision.revision, item.kind, item.channel, item.offset, key,
-          item.due, item.expiry, item.due, missed ? 'expired' : 'pending', missed ? 'threshold_missed' : null, now);
-        }
-        db.run('UPDATE reminder_revisions SET planned=1 WHERE revision=?', revision.revision);
+        plan(revision, now);
       }
       return true;
     });
@@ -116,7 +128,7 @@ function reminderRepository(db, clock, config) {
     db.run('UPDATE reminder_control SET paused=?,updated_by=?,updated_at=? WHERE singleton=1', Number(paused), user, clock());
   }
 
-  return { begin, claim, finish, claimed, queue, current, confirmed, zone, activeBooking, delivery, enabled, liveDispatch, confirm, setZone, pause, control };
+  return { begin, bookingJobs, claim, finish, claimed, queue, current, confirmed, zone, activeBooking, delivery, enabled, liveDispatch, confirm, setZone, pause, control };
 }
 
 module.exports = { reminderRepository, projecting };

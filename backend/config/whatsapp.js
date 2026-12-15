@@ -46,7 +46,7 @@ function whatsappConfig(env) {
         (definition.header !== undefined && (typeof definition.header !== 'string' || /[{}]/.test(definition.header))) ||
         (definition.footer !== undefined && (typeof definition.footer !== 'string' || /[{}]/.test(definition.footer))) ||
         !Array.isArray(definition.parameters) || definition.parameters.length > 8 ||
-        definition.parameters.some(field => !bodyFields.has(field)) ||
+        definition.parameters.some(field => !bodyFields.has(field) && !(template === templates.confirmation && field === 'patientName')) ||
         !Array.isArray(definition.buttons || []) || (definition.buttons || []).length > 3 ||
         (definition.buttons || []).some(action => action !== 'dashboard' && !Object.hasOwn(actions, action)) ||
         new Set(definition.buttons || []).size !== (definition.buttons || []).length) {

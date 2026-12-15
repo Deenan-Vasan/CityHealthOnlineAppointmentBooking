@@ -2,11 +2,12 @@
 
 const { randomUUID } = require('node:crypto');
 const { HttpError } = require('../middleware/security');
+const { notificationAnnouncement } = require('./booking-notifications');
 const { localClock } = require('./booking-time');
 
 const reviewMs = 120000;
 
-function createVoiceBooking({ appointments, prepareConsultation, agent, clock }) {
+function createVoiceBooking({ appointments, prepareConsultation, agent, notifications, clock }) {
   function unavailable() {
     return new HttpError(409, 'The appointment review is no longer current. Choose the appointment again.');
   }
@@ -25,11 +26,14 @@ function createVoiceBooking({ appointments, prepareConsultation, agent, clock })
     const { doctor_id, slot_id } = agent.bookingSelection(room, selection.doctorId, selection.slotId, selection.startsAt, user.id);
     const slot = appointments.reviewSlot(doctor_id, slot_id, user.id);
     const doctor = appointments.doctor(doctor_id);
+    let notificationReadiness;
+    try { notificationReadiness = notifications.readiness(user.id); }
+    catch { notificationReadiness = { setupIncomplete: true }; }
     const proposal = {
       id: randomUUID(), doctorId: doctor_id, slotId: slot_id, startsAt: slot.startsAt,
       doctorName: doctor.name, specialty: doctor.specialty, timeZone: room.timeZone,
       availabilityVersion: room.schedule.version, expiresAt: Math.min(room.expiresAt, clock() + reviewMs),
-      ready: false,
+      notificationReadiness, ready: false,
     };
     room.proposal = proposal;
     room.reviewing = true;
@@ -59,7 +63,8 @@ function createVoiceBooking({ appointments, prepareConsultation, agent, clock })
 
   async function confirm(room, user, proposalId) {
     const previous = appointments.voiceBooking(user, proposalId);
-    if (previous) return { appointment: previous, announced: false };
+    if (previous) return { ...result(previous), announced: false,
+      announcementPending: room.completedProposalId === proposalId && room.bookingAnnounced === undefined };
     const proposal = room.proposal;
     if (room.completedProposalId || !proposal?.ready || proposal.id !== proposalId || clock() >= proposal.expiresAt ||
         proposal.timeZone !== room.timeZone || proposal.availabilityVersion !== room.schedule.version) throw unavailable();
@@ -84,12 +89,22 @@ function createVoiceBooking({ appointments, prepareConsultation, agent, clock })
       }
     }
     room.completedProposalId = proposalId;
-    const announced = await announce(room, 'Your appointment is confirmed with ' + describe(appointment, proposal.timeZone) +
-      '. Your booking ID is ' + appointment.id.replace('-', ' ').split('').join(' ') + '.');
-    return { appointment, announced };
+    const booking = result(appointment, true);
+    room.bookingAnnouncement = announce(room, 'Your appointment is confirmed with ' + describe(appointment, proposal.timeZone) +
+      '. Your booking ID is ' + appointment.id.replace('-', ' ').split('').join(' ') + '. ' +
+      notificationAnnouncement(booking.notifications));
+    room.bookingAnnounced = await room.bookingAnnouncement;
+    return { ...booking, announced: room.bookingAnnounced };
   }
 
-  return { review, confirm };
+  function result(appointment, plan = false) {
+    let state = null;
+    try { state = notifications.status(appointment, plan); }
+    catch { /* The committed reservation remains available while notification status recovers. */ }
+    return { appointment, notifications: state };
+  }
+
+  return { review, confirm, result };
 }
 
 module.exports = { createVoiceBooking };

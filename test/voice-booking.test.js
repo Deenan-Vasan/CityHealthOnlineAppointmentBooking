@@ -132,6 +132,7 @@ test('voice reviews bind consent to one current slot and announce only durable r
     assert.equal((await confirm(failure.id)).status, 500);
     assert.equal((await send('/agent/booking-result/' + failure.id, patient)).status, 404);
     assert.equal(count(), 0);
+    assert.equal(store.db.get('SELECT count(*) AS total FROM whatsapp_events').total, 1);
     assert.match(speech.at(-1), /could not confirm/);
     assert.equal(speech.filter(text => text.startsWith(agreed)).length, 0);
   } finally {
@@ -154,9 +155,14 @@ test('voice reviews bind consent to one current slot and announce only durable r
     assert.match(appointment.id, /^CH-[0-9A-F]{18}$/);
     assert.equal(count(), 1);
     assert.equal((await send('/agent/booking-result/' + final.id, other)).status, 404);
-    assert.deepEqual(await (await send('/agent/booking-result/' + final.id, patient)).json(), { appointment });
+    const recovered = await (await send('/agent/booking-result/' + final.id, patient)).json();
+    assert.deepEqual(recovered.appointment, appointment);
+    assert.equal(recovered.notifications.confirmation, 'not_enabled');
+    assert.equal(recovered.notifications.voice.state, 'not_enabled');
+    assert.equal(store.db.get("SELECT count(*) AS total FROM whatsapp_events WHERE kind='confirmation' AND appointment_id=?",
+      appointment.id).total, 1);
     assert.deepEqual(await (await send('/agent/booking-reconcile', patient, { roomId, proposalId: final.id })).json(),
-      { appointment });
+      { ...recovered, announced: false, announcementPending: true });
   } finally { releaseAnnouncement(); }
   assert.equal((await (await original).json()).announced, true);
   assert.equal(speech.filter(text => text.startsWith(agreed)).length, 1);

@@ -346,6 +346,15 @@
           else if (user === profileUser) byId('dashboardProfileSummary').textContent = 'Profile could not load.';
         }),
       ]);
+      if (!doctorView && user === profileUser) {
+        let requested;
+        try {
+          requested = window.sessionStorage.getItem('cityhealth-view-booking');
+          window.sessionStorage.removeItem('cityhealth-view-booking');
+        } catch {}
+        if (/^CH-[A-F0-9]{18}$/.test(requested ?? '')) void openDetails(requested);
+        if (window.location.hash === '#mobileContactPanel') byId('mobileContactPanel').scrollIntoView();
+      }
     } catch {
       wipe('The dashboard is temporarily unavailable.');
     }
@@ -364,7 +373,7 @@
   });
   zone.addEventListener('change', () => time.setZone(zone.value));
   window.addEventListener('cityhealth-open-appointment', event => {
-    if (user?.role === 'patient' && records.some(item => item.id === event.detail)) openDetails(event.detail);
+    if (user?.role === 'patient' && /^CH-[A-F0-9]{18}$/.test(event.detail ?? '')) openDetails(event.detail);
   });
   window.addEventListener('cityhealth-time-zone', render);
   window.addEventListener('cityhealth-appointments-changed', refresh);

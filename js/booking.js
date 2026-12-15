@@ -511,7 +511,10 @@ async function startBookingAgent() {
      played yet — showing it early makes the transcript feel ahead
      of the audio and confuses users.
   ── */
-  bookingAgent.on('agent-transcript', ({ text, final }) => {
+  bookingAgent.on('agent-transcript', ({ text, final, turnId }) => {
+    if (voiceConfirmationSpeech && /^your appointment is confirmed/i.test(text.trim())) {
+      voiceConfirmationSpeech.turn = turnId;
+    }
     if (!flowRunning || bookingAgent !== agent) return;
     if (final) setAgentText(currentStep, text);
     lastAgentTranscript = text; // always store latest
@@ -520,6 +523,10 @@ async function startBookingAgent() {
   });
 
   /* ── User transcript → user row on current screen ── */
+  bookingAgent.on('turn-end', ({ turnId }) => {
+    if (turnId != null && voiceConfirmationSpeech?.turn === turnId) voiceConfirmationSpeech.ended = true;
+  });
+
   bookingAgent.on('user-transcript', ({ text, final, turnId }) => {
     if (!flowRunning || bookingAgent !== agent || bookedByVoice) return;
     setUserText(currentStep, text, { log: !!final });
@@ -988,6 +995,8 @@ let liveDateRequest = 0;
 let voiceReview = null;
 let voiceReviewRequest = null;
 let voiceConfirming = null;
+let voiceConfirmationSpeech = null;
+let confirmedVoiceAppointment = null;
 let bookedByVoice = false;
 let voiceUserTurns = 0;
 let lastVoiceTurnId;
@@ -1026,6 +1035,7 @@ async function openLiveBookingProposal(signal) {
     renderCalendar(undefined, window.CityHealthTime.localDay(proposal.startsAt));
     renderVoiceDetails('voiceBookingReviewDetails', proposal, proposal.timeZone);
     document.getElementById('voiceBookingReviewStatus').textContent = 'Say “Confirm this appointment” or use the button.';
+    document.getElementById('voiceBookingReviewPreferences').hidden = !proposal.notificationReadiness?.setupIncomplete;
     document.getElementById('voiceBookingConfirm').disabled = false;
     document.getElementById('voiceBookingChange').disabled = false;
     document.getElementById('voiceBookingReview').hidden = false;
@@ -1077,6 +1087,8 @@ async function confirmVoiceReview(method, command) {
   document.getElementById('voiceBookingConfirm').disabled = true;
   document.getElementById('voiceBookingChange').disabled = true;
   document.getElementById('voiceBookingReviewStatus').textContent = 'Confirming your appointment…';
+  const speech = { turn: null, ended: false };
+  voiceConfirmationSpeech = speech;
   const confirming = agent.bookingConfirm(review.id, method, command);
   voiceConfirming = confirming;
   try {
@@ -1098,16 +1110,19 @@ async function confirmVoiceReview(method, command) {
     }
     window.dispatchEvent(new Event('cityhealth-appointments-changed'));
     if (!flowRunning || bookingAgent !== agent) return;
-    const { appointment, announced } = result;
+    const { appointment, announced, announcementPending, notifications } = result;
     if (appointment?.status !== 'scheduled' || !appointment.id) throw new Error('Unexpected booking result.');
     bookedByVoice = true;
+    confirmedVoiceAppointment = appointment.id;
     document.getElementById('voiceBookingReview').hidden = true;
     goToStep(5);
     const card = document.getElementById('s5VoiceCard');
     renderVoiceDetails('voiceBookingResultDetails', appointment, review.timeZone, true);
+    renderVoiceNotifications(notifications);
     card.hidden = false;
+    void refreshVoiceNotifications(agent, review.id, appointment.id);
     if (!announced) setAgentText(5, 'Appointment confirmed. Your booking ID is ' + appointment.id + '.');
-    void finishVoiceBooking(agent, announced);
+    void finishVoiceBooking(agent, announced || announcementPending, speech);
   } catch (error) {
     if (!flowRunning || bookingAgent !== agent) return;
     const context = error.bookingContext;
@@ -1124,13 +1139,60 @@ async function confirmVoiceReview(method, command) {
   }
 }
 
-async function finishVoiceBooking(agent, announced) {
-  await agent.setMicMuted(true);
+const voiceNotificationLabels = {
+  queued: 'Queued', sending: 'Submitting', accepted: 'Provider accepted', sent: 'Sent', delivered: 'Delivered',
+  read: 'Read', scheduled: 'Scheduled', dry_run: 'Dry-run', disabled: 'Provider or scheduler disabled',
+  not_enabled: 'Not enabled', verification_required: 'Verification required', not_applicable: 'Not applicable',
+  failed: 'Delivery failed', unknown: 'Delivery unverified', skipped: 'Skipped', expired: 'Window expired',
+  obsolete: 'Not applicable', superseded: 'Replaced', suppressed: 'Suppressed', cancelled: 'Cancelled',
+  template_pending: 'Awaiting template verification', template_unavailable: 'Approved template unavailable',
+  provider_unavailable: 'Provider unavailable', starting: 'Starting', initiated: 'Call initiated', ringing: 'Ringing',
+  answered: 'Answered', agent_active: 'Call in progress', stopping: 'Ending', completed: 'Completed',
+  no_answer: 'No answer', busy: 'Busy',
+};
+
+function renderVoiceNotifications(notifications) {
+  document.getElementById('voiceBookingPreferences').hidden = !notifications?.setupIncomplete;
+  const list = document.getElementById('voiceBookingNotifications');
+  list.replaceChildren();
+  for (const [label, state] of [
+    ['WhatsApp confirmation', notifications?.confirmation],
+    ['WhatsApp appointment reminder', notifications?.reminder.state],
+    ['WhatsApp join reminder', notifications?.join.state],
+    ['AI reminder call', notifications?.voice.state],
+  ]) {
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const details = document.createElement('dd');
+    details.textContent = voiceNotificationLabels[state] ?? 'Status unavailable';
+    list.append(term, details);
+  }
+}
+
+async function refreshVoiceNotifications(agent, proposalId, appointmentId) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    if (!flowRunning || confirmedVoiceAppointment !== appointmentId) return;
+    try {
+      const result = await agent.bookingResult(proposalId);
+      if (flowRunning && confirmedVoiceAppointment === appointmentId) renderVoiceNotifications(result.notifications);
+    } catch { /* Keep the last confirmed status when polling is unavailable. */ }
+  }
+}
+
+async function finishVoiceBooking(agent, announced, speech) {
+  await agent.setMicMuted(true).catch(() => {});
   const start = Date.now();
-  let lastAudio = 0;
-  while (announced && bookingAgent === agent && agent.isConnected && Date.now() - start < 25000) {
-    if (agent.remoteSpeechAudible) lastAudio = Date.now();
-    if (lastAudio && Date.now() - start >= 6000 && Date.now() - lastAudio >= 1500) break;
+  let lastAudio = start;
+  let heard = false;
+  while (announced && bookingAgent === agent && agent.isConnected && Date.now() - start < 75000) {
+    if (agent.remoteSpeechAudible) {
+      lastAudio = Date.now();
+      heard = true;
+    }
+    const quiet = Date.now() - lastAudio;
+    if (speech.ended && heard && quiet >= 1800) break;
+    if (heard && Date.now() - start >= 30000 && quiet >= 5000) break;
     await new Promise(resolve => setTimeout(resolve, 200));
   }
   if (bookingAgent !== agent) return;
@@ -1830,6 +1892,8 @@ function resetBookingScreens() {
   const voiceCard = document.getElementById('s5VoiceCard');
   if (reviewCard) reviewCard.hidden = true;
   if (voiceCard) voiceCard.hidden = true;
+  confirmedVoiceAppointment = null;
+  voiceConfirmationSpeech = null;
   selectedBookingDate = undefined;
   symptomMentionText = '';
   lastUserText = '';
@@ -1917,6 +1981,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   /* Done / Back to Home */
   document.getElementById('bfDoneBtn')?.addEventListener('click', closeBookingFlow);
+  document.getElementById('voiceBookingView').addEventListener('click', async () => {
+    const id = confirmedVoiceAppointment;
+    if (!id) return;
+    await closeBookingFlow();
+    if (window.location.pathname === '/dashboard') {
+      window.dispatchEvent(new CustomEvent('cityhealth-open-appointment', { detail: id }));
+    } else {
+      try { window.sessionStorage.setItem('cityhealth-view-booking', id); } catch {}
+      window.location.assign('/dashboard');
+    }
+  });
   document.getElementById('voiceBookingDone').addEventListener('click', closeBookingFlow);
   document.getElementById('voiceBookingConfirm').addEventListener('click', () => confirmVoiceReview('button'));
   document.getElementById('voiceBookingChange').addEventListener('click', () => {

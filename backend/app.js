@@ -25,6 +25,7 @@ const { whatsappRoutes } = require('./routes/whatsapp');
 const { createOutboundVoice } = require('./services/outbound-voice');
 const { outboundVoiceRoutes } = require('./routes/outbound-voice');
 const { reminderRepository } = require('./db/reminders');
+const { createBookingNotifications } = require('./services/booking-notifications');
 const { createReminders } = require('./services/reminders');
 const { reminderRoutes } = require('./routes/reminders');
 
@@ -63,6 +64,8 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
   const reminders = createReminders({ db, repo: scheduling, clock, config: config.reminders, whatsapp, voice: outbound,
     whatsappConfig: config.whatsapp, voiceConfig: config.outboundVoice });
   app.locals.reminders = reminders;
+  const notifications = createBookingNotifications({ mobile, whatsapp, reminders,
+    whatsappConfig: config.whatsapp, voiceConfig: config.outboundVoice });
   const agent = createAgentService({ config: config.agora, rtc, transport, clock, appointments, db, logger });
   app.locals.voiceAgent = agent;
   const auth = createAuth({ ...config, accounts, clock, resolveLogin: mobile.resolveLogin, onRevoke: session => {
@@ -131,10 +134,10 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
   api.use(auth.read);
   api.use(whatsappRoutes(whatsapp, config.whatsapp), outboundVoiceRoutes(outbound), reminderRoutes(reminders));
   api.use('/auth', authRoutes(auth, agent.stopRoom));
-  api.use(mobileRoutes(mobile, auth));
+  api.use(mobileRoutes(mobile, auth, notifications));
   api.use(accountRoutes({ accounts, auth }), appointmentRoutes({ appointments, consultations, scribe, clock }), clinicalRoutes(scribe));
   api.use(clinicRoutes({ accounts, appointments, clock }), voiceRoutes({
-    rtc, agent, appointments, prepareConsultation: consultations.prepare, clock,
+    rtc, agent, appointments, notifications, prepareConsultation: consultations.prepare, clock,
     appId: config.agora.appId, voiceEnabled: config.agora.enabled,
   }));
   api.get('/health', (_req, res) => res.json({ status: 'ok' }));

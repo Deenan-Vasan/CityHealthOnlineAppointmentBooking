@@ -8,23 +8,23 @@ function createReminders({ db, repo, clock, config, whatsapp, voice, whatsappCon
   const availableZones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
   const providerStatus = 'j.delivery_state';
 
-  function decision(job) {
+  function decision(job, now = clock()) {
     if (!repo.activeBooking(job)) return { status: 'obsolete', reason: 'appointment_changed' };
-    if (job.expires_at <= clock()) return { status: 'expired', reason: 'window_expired' };
+    if (job.expires_at <= now) return { status: 'expired', reason: 'window_expired' };
     if (job.channel === 'voice') {
       if (repo.confirmed(job.revision).at !== null) return { status: 'suppressed', reason: 'attendance_confirmed' };
       if (!voiceConfig.enabled || voiceConfig.emergencyStop) return { status: 'suppressed', reason: 'provider_disabled' };
       let allowed = false;
-      try { voice.eligible(job.booking_id); allowed = true; }
+      try { voice.eligible(job.booking_id, !config.dryRun && !voiceConfig.dryRun); allowed = true; }
       catch (error) { if (!(error instanceof HttpError)) throw error; }
       if (!allowed) return { status: 'suppressed', reason: 'voice_ineligible' };
-      const next = voice.callingTime(job.patient_id, clock(), job.expires_at);
+      const next = voice.callingTime(job.patient_id, now, job.expires_at);
       if (next === null) return { status: 'suppressed', reason: 'quiet_hours' };
-      if (next > clock()) return { status: 'pending', reason: 'quiet_hours', next };
+      if (next > now) return { status: 'pending', reason: 'quiet_hours', next };
     } else {
       if (!whatsappConfig.enabled) return { status: 'suppressed', reason: 'provider_disabled' };
       if (!whatsapp.repo.verifiedDestination(job.patient_id)) return { status: 'suppressed', reason: 'verified_consent_required' };
-      if (!whatsappConfig.dryRun && !whatsappConfig.templates[job.kind]?.definition) {
+      if (!whatsappConfig.dryRun && !config.dryRun && !whatsappConfig.templates[job.kind]?.definition) {
         return { status: 'suppressed', reason: 'template_unavailable' };
       }
     }
@@ -78,6 +78,28 @@ function createReminders({ db, repo, clock, config, whatsapp, voice, whatsappCon
       }
     }
     return { processed };
+  }
+
+  function bookingStatus(booking, patient, plan = false) {
+    const now = clock();
+    return repo.bookingJobs(booking, patient, plan).map(job => {
+      const result = decision(job, Math.max(now, job.next_at));
+      const simulated = config.dryRun || (job.channel === 'voice' ? voiceConfig.dryRun : whatsappConfig.dryRun);
+      const template = job.channel === 'whatsapp' && !simulated ? whatsapp.templateStatus(job.kind) : null;
+      if (job.status === 'queued' && job.delivery_state && job.delivery_state !== 'queued') {
+        return { kind: job.kind, state: job.delivery_state, dueAt: job.next_at, simulated };
+      }
+      let state = job.status;
+      if (state === 'pending' || state === 'leased' || state === 'queued') {
+        if (!repo.enabled()) state = 'disabled';
+        else if (result.status !== 'eligible' && result.status !== 'pending') {
+          state = result.reason === 'provider_disabled' ? 'disabled' : result.reason === 'template_unavailable' ?
+            'template_unavailable' : result.status;
+        } else if (template && template !== 'approved') state = template;
+        else state = simulated ? 'dry_run' : state === 'queued' ? 'queued' : 'scheduled';
+      }
+      return { kind: job.kind, state, dueAt: result.next ?? job.next_at, simulated };
+    });
   }
 
   function profile(patient) {
@@ -135,7 +157,7 @@ function createReminders({ db, repo, clock, config, whatsapp, voice, whatsappCon
     return admin();
   }
 
-  return { profile, setZone, tick, confirm: repo.confirm, admin, pause, preview };
+  return { operatingStatus: () => ({ enabled: repo.enabled(), dryRun: config.dryRun }), profile, bookingStatus, setZone, tick, confirm: repo.confirm, admin, pause, preview };
 }
 
 module.exports = { createReminders };

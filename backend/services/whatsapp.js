@@ -98,6 +98,27 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     });
   };
 
+  function templateStatus(kind) {
+    const template = config.templates[kind];
+    if (!template?.definition) return 'template_unavailable';
+    if (providerPause > clock()) return 'provider_unavailable';
+    if (!registry || clock() - checked >= 60000) return 'template_pending';
+    return templateSpec(config, template, registry) ? 'approved' : 'template_unavailable';
+  }
+
+  function confirmationStatus(appointment) {
+    const item = db.get(`SELECT * FROM whatsapp_events WHERE appointment_id=? AND patient_id=? AND kind='confirmation'`,
+      appointment.id, appointment.patientId);
+    if (!item) return 'not_applicable';
+    if (item.state !== 'queued') return item.state;
+    if (!config.enabled) return 'disabled';
+    if (!repo.isCurrent(item, appointment) || item.expires_at <= clock()) return 'not_applicable';
+    if (!repo.eligible(repo.contact(item.patient_id), item)) return 'skipped';
+    if (config.dryRun) return 'dry_run';
+    const template = templateStatus('confirmation');
+    return template === 'approved' ? 'queued' : template;
+  }
+
   function dryDefinition(kind, template) {
     if (template.definition) return template.definition;
     return { parameters: kind === 'summary' ? ['dashboardUrl'] :
@@ -141,7 +162,7 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
       const attempt = repo.startAttempt(item, repo.contact(item.patient_id), buttons);
       try {
         return { ...attempt, expires: item.expires_at,
-          payload: makeTemplate(config, template, definition, appointment, attempt.replies) };
+          payload: makeTemplate(config, template, definition, appointment, attempt.replies, scheduling?.zone(item.patient_id)) };
       } catch (error) {
         if (!(error instanceof VobizError)) throw error;
         repo.finishAttempt(attempt, 'failed', 'invalid_parameters');
@@ -215,7 +236,7 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     } finally { busy = false; }
   }
 
-  return { repo, tick, webhook, getTemplates, enqueueReminder: repo.enqueueReminder };
+  return { repo, tick, webhook, getTemplates, templateStatus, confirmationStatus, enqueueReminder: repo.enqueueReminder };
 }
 
 module.exports = { createWhatsApp, signed };

@@ -27,7 +27,7 @@ function challenge(body) {
   return [body.challengeId, body.code];
 }
 
-function mobileRoutes(mobile, auth) {
+function mobileRoutes(mobile, auth, notifications) {
   const router = Router();
   const patient = requireRole('patient');
   const startLimit = rateLimit(10, 15 * 60_000);
@@ -72,7 +72,7 @@ function mobileRoutes(mobile, auth) {
   }));
 
   router.get('/patients/me/contact', patient, (req, res) => res.json(mobile.profile(req.session.user.id)));
-  router.get('/patients/me/notification-readiness', patient, (req, res) => res.json(mobile.readiness(req.session.user.id)));
+  router.get('/patients/me/notification-readiness', patient, (req, res) => res.json(notifications.readiness(req.session.user.id)));
   router.post('/patients/me/contact/start', patient, startLimit, asyncRoute(async (req, res) => {
     const { mobile: number, currentPassword } = validateBody(req, ['mobile','currentPassword']);
     const phone = validMobile(number);
