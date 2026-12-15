@@ -25,8 +25,7 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
   const secrets = [config.appId, config.certificate, config.customerId, config.customerSecret,
     config.openAiKey, config.murfKey, config.anamKey, config.avatarId].filter(Boolean);
   const unavailable = () => new HttpError(502, 'The voice service is temporarily unavailable.');
-  const busy = (userId, flow) => Boolean(db.get(
-    'SELECT 1 FROM voice_agent_sessions WHERE user_id = ? AND flow = ?', userId, flow));
+  const busy = userId => Boolean(db.get('SELECT 1 FROM voice_agent_sessions WHERE user_id = ?', userId));
 
   async function request(operation, path, { method = 'GET', payload, signal = AbortSignal.timeout(10000),
     allowMissing = false } = {}) {
@@ -132,7 +131,8 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
     };
     const cleanupDeadline = Date.now() + 2 * config.startupTimeoutMs + idleSeconds * 1000;
     const acquired = db.run(`INSERT INTO voice_agent_sessions (user_id, flow, channel, reconcile_until)
-      VALUES (?, ?, ?, ?) ON CONFLICT(user_id, flow) DO NOTHING`, userId, room.flow, room.channel, cleanupDeadline);
+      SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM voice_agent_sessions WHERE user_id = ?)`,
+    userId, room.flow, room.channel, cleanupDeadline, userId);
     if (!acquired.changes) throw new HttpError(409, 'A voice session is still open or being cleaned up.');
     const signal = AbortSignal.timeout(config.startupTimeoutMs);
     try {
@@ -152,6 +152,7 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
         if (state !== undefined) await delay(500, undefined, { signal });
         state = (await query(room.agentId, signal))?.status ?? 'UNKNOWN';
       }
+      if (!room.closed) logger.info?.('CityHealth voice agent running', { channel: room.channel, activeAgentCount: 1 });
       return room.agentId;
     } catch (error) {
       if (!room.agentId && error.ambiguous) {
@@ -189,6 +190,9 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
       const list = result?.data?.list;
       if (!Array.isArray(list) || list.some(item => typeof item?.agent_id !== 'string' ||
           !agentIdPattern.test(item.agent_id))) throw unavailable();
+      logger.info?.('CityHealth voice channel reconciliation', {
+        channel: room.channel, activeAgentCount: list.length, more: Boolean(result.meta?.cursor),
+      });
       if (list.length === 1 && !result.meta?.cursor) {
         room.agentId = list[0].agent_id;
         room.leaveSent = list[0].status === 'STOPPING';

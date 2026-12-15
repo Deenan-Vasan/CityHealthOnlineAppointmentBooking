@@ -934,7 +934,6 @@
     stage.querySelector('.ch-mic').addEventListener('click',function(){
       this.classList.toggle('is-off'); this.querySelector('i').className=this.classList.contains('is-off')?'ti ti-microphone-off':'ti ti-microphone';
       var btn=qs('.bf-screen.active .vf-mic-btn'); if(btn) btn.click();
-      try{ if(window.cityHealthAgent && typeof window.cityHealthAgent.setMicMuted==='function') window.cityHealthAgent.setMicMuted(this.classList.contains('is-off')); }catch(e){}
     });
     stage.querySelector('.ch-camera').addEventListener('click',async function(){
       var turningOff=!this.classList.contains('is-off') && window.CityHealthCameraEnabled;

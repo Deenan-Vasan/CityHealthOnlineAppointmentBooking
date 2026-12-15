@@ -76,3 +76,121 @@ test('browser RTC joins the server room, renews its scoped token, accepts only a
   assert.deepEqual(requests.at(-1), ['/api/agent/stop', { roomId: grant.roomId }]);
   assert.deepEqual(actions.slice(2), [['stop track'], ['close track'], ['leave']]);
 });
+
+test('RTC audio keeps one SDK source during delayed publication, avatar fallback, autoplay and reconnect', async t => {
+  const playing = new Set();
+  const starts = [];
+  const clients = [];
+  const globalEvents = new Map();
+  const requests = [];
+  let button;
+  let resumeCount = 0;
+  let subscribeLater;
+  const track = name => ({
+    play() {
+      assert.equal(playing.size, 0, 'stop the old playback before starting a track');
+      playing.add(name);
+      starts.push(name);
+    },
+    stop: () => playing.delete(name),
+    getVolumeLevel: () => 0,
+  });
+  const AgoraRTC = {
+    on: (event, fn) => globalEvents.set(event, fn),
+    off: (event, fn) => { if (globalEvents.get(event) === fn) globalEvents.delete(event); },
+    resumeAudioContext: () => { resumeCount++; },
+    createClient() {
+      const events = new Map();
+      const rtc = {
+        events,
+        on: (event, fn) => events.set(event, fn),
+        removeAllListeners: () => events.clear(),
+        join: async () => {},
+        leave: async () => { assert.equal(playing.size, 0); },
+        publish: async () => {},
+        subscribe: user => user.wait,
+      };
+      clients.push(rtc);
+      return rtc;
+    },
+    createMicrophoneAudioTrack: async config => {
+      assert.equal(config.AEC, true);
+      return { stop() {}, close() {} };
+    },
+  };
+  const sandbox = {
+    AgoraRTC, window: {}, console: { info() {} },
+    document: {
+      querySelectorAll: () => [],
+      createElement(tag) {
+        assert.equal(tag, 'button', 'audio playback must be owned by the SDK');
+        return { style: {}, remove() { if (button === this) button = null; } };
+      },
+      body: { appendChild(node) { button = node; } },
+    },
+    setTimeout, clearTimeout, setInterval, clearInterval, AbortController,
+    fetch: async (path, options) => {
+      const body = JSON.parse(options.body);
+      requests.push([path, body]);
+      return { ok: true, json: async () => path === '/api/token'
+        ? { roomId: 'room-' + clients.length, channel: 'channel-' + clients.length, agentUid: 12, avatarUid: 13 }
+        : { agent_id: 'agent' } };
+    },
+  };
+  const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(require.resolve('../js/agora.js'), 'utf8'), context);
+  const CityHealthAgora = vm.runInContext('CityHealthAgora', context);
+  const voice = new CityHealthAgora({ SERVER_URL: '', AUDIO: { CHECK_INTERVAL_MS: 100 } });
+  t.after(() => voice.stop());
+
+  assert.equal(await voice.start('booking'), true);
+  const events = clients[0].events;
+  const publish = events.get('user-published');
+  const unpublish = events.get('user-unpublished');
+  const agent = { uid: 12, audioTrack: track('agent'), wait: new Promise(resolve => { subscribeLater = resolve; }) };
+  const avatar = { uid: 13, audioTrack: track('avatar') };
+  const agentSubscribed = publish(agent, 'audio');
+  await publish(avatar, 'audio');
+  subscribeLater();
+  await agentSubscribed;
+  assert.deepEqual(starts, ['avatar']);
+  await publish({ uid: 99, audioTrack: track('unrelated') }, 'audio');
+  assert.deepEqual([...playing], ['avatar']);
+
+  globalEvents.get('autoplay-failed')();
+  const unlock = button.onclick;
+  unpublish(avatar, 'audio');
+  assert.deepEqual([...playing], ['agent']);
+  unlock();
+  assert.equal(resumeCount, 1);
+  assert.deepEqual(starts, ['avatar', 'agent', 'agent']);
+
+  const stale = { uid: 13, audioTrack: track('stale avatar'), wait: new Promise(resolve => { subscribeLater = resolve; }) };
+  const staleSubscribed = publish(stale, 'audio');
+  unpublish(stale, 'audio');
+  await publish(avatar, 'audio');
+  subscribeLater();
+  await staleSubscribed;
+  const connection = events.get('connection-state-change');
+  connection('RECONNECTING', 'CONNECTED');
+  assert.equal(playing.size, 0);
+  connection('CONNECTED', 'RECONNECTING');
+  assert.deepEqual([...playing], ['avatar']);
+  assert.ok(!starts.includes('stale avatar'));
+
+  for (let run = 0; run < 3; run++) {
+    const client = clients.at(-1);
+    await voice.stop();
+    assert.equal(client.events.size, 0);
+    assert.equal(globalEvents.size, 0);
+    assert.equal(playing.size, 0);
+    if (run < 2) assert.deepEqual(await Promise.all([voice.start('booking'), voice.start('booking')]), [true, true]);
+  }
+  await publish(avatar, 'audio');
+  assert.equal(playing.size, 0, 'callbacks from old clients cannot play after cleanup');
+  assert.equal(clients.length, 3);
+  for (const path of ['/api/agent/start', '/api/agent/stop']) {
+    assert.deepEqual(requests.filter(request => request[0] === path).map(request => request[1].roomId),
+      ['room-0', 'room-1', 'room-2']);
+  }
+});

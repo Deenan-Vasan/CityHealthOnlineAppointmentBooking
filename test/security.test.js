@@ -214,6 +214,7 @@ test('agent REST integration preserves providers, uses service-specific tokens, 
   assert.ok(room.agentUid > 0 && room.agentUid <= 0x7fffffff);
   assert.ok(room.uid > 0 && room.uid <= 0x7fffffff);
   assert.equal((await request('/api/agent/start', { cookie: ownerCookie, body: start })).status, 409);
+  assert.equal((await request('/api/token', { cookie: ownerCookie, body: { flow: 'widget' } })).status, 409);
   const status = '/api/agent/status/agent-fixture';
   const turns = '/api/agent/turns/agent-fixture';
   assert.equal((await request(status, { cookie: otherCookie })).status, 404);
@@ -240,11 +241,15 @@ test('closing during join stops the late agent and frees the room', async () => 
   try {
     const joining = request('/api/agent/start', { cookie: ownerCookie, body: { roomId: allocated.roomId } });
     await observed;
+    assert.equal((await request('/api/agent/start', { cookie: ownerCookie, body: { roomId: allocated.roomId } })).status, 409);
+    assert.equal((await request('/api/token', { cookie: ownerCookie, body: { flow: 'booking' } })).status, 409);
     assert.equal((await request('/api/agent/stop', { cookie: ownerCookie, body: { roomId: allocated.roomId } })).status, 200);
     finish(response({ agent_id: 'late-agent' }));
     assert.equal((await joining).status, 409);
     assert.ok(transportCalls.some(call => call.url.endsWith('/late-agent/leave')));
-    assert.equal((await request('/api/token', { cookie: ownerCookie, body: { flow: 'widget' } })).status, 200);
+    const reopened = await request('/api/token', { cookie: ownerCookie, body: { flow: 'widget' } });
+    assert.equal(reopened.status, 200);
+    assert.equal((await request('/api/agent/stop', { cookie: ownerCookie, body: { roomId: (await reopened.json()).roomId } })).status, 200);
   } finally {
     pendingJoin = null;
     onJoin = null;

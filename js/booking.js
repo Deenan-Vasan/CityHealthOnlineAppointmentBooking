@@ -124,6 +124,7 @@ let flowRunning        = false;
 let stepTimers         = [];
 let waveIntervals      = {};
 let bookingAgent       = null;
+let bookingStop        = null;
 let stepLocked         = false;
 let listeningStartTime = 0;
 const MIN_USER_LISTEN_MS = 1800;
@@ -547,7 +548,10 @@ async function startBookingAgent() {
 async function stopBookingAgent() {
   const agent = bookingAgent;
   bookingAgent = null;
-  if (agent) await agent.stop().catch(() => {});
+  if (agent) {
+    bookingStop = agent.stop().finally(() => { bookingStop = null; });
+  }
+  await bookingStop;
 }
 
 /* ============================================================
@@ -1535,15 +1539,11 @@ async function openBookingFlow() {
   symptomMentionText = '';
   listeningStartTime = Date.now();
 
-  // Mute the widget agent's mic so it cannot hear the user during the
-  // booking flow and will not generate spurious English responses.
-  try {
-    if (window.cityHealthAgent && typeof window.cityHealthAgent.setMicMuted === 'function') {
-      window.cityHealthAgent.setMicMuted(true);
-    }
-  } catch {}
-
-  bookingOpener = document.activeElement;
+  CityHealthAgora.resumeAudioContext();
+  const opener = document.activeElement;
+  bookingOpener = document.getElementById('widgetCard')?.contains(opener) ?
+    document.getElementById('fabBtn') : opener;
+  const widgetStopped = closeWidget();
   overlay.inert = false;
   overlay.classList.add('is-open');
   overlay.setAttribute('aria-hidden', 'false');
@@ -1554,7 +1554,8 @@ async function openBookingFlow() {
   resetBookingScreens();
   goToStep(1);
 
-  await CITYHEALTH_CONFIG._configReady;
+  await Promise.all([CITYHEALTH_CONFIG._configReady, widgetStopped, bookingStop]);
+  if (!flowRunning || attempt !== bookingAttempt) return;
   const patient = isLiveMode() && flowRunning ? await window.CityHealthAuth.patient() : null;
   if (!flowRunning || attempt !== bookingAttempt) return;
   if (patient) {
@@ -1586,13 +1587,6 @@ async function closeBookingFlow() {
   document.body.style.overflow = '';
   resetBookingScreens();
   await stopBookingAgent();
-
-  // Restore widget agent mic now that the booking session is over.
-  try {
-    if (window.cityHealthAgent && typeof window.cityHealthAgent.setMicMuted === 'function') {
-      window.cityHealthAgent.setMicMuted(false);
-    }
-  } catch {}
 }
 
 function resetBookingScreens() {

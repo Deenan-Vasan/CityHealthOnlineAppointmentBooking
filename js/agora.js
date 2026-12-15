@@ -33,10 +33,13 @@ class CityHealthAgora {
     this._localTrack  = null;
     this._remoteTrack = null;      // remote audio track
     this._remoteAudio = new Map();
+    this._publications = new Map();
+    this._audioSuspended = false;
     this._avatarVideoTrack = null; // Anam avatar remote video track
     this._avatarUid = null;
     this._avatarVideoContainer = null;
-    this._audioElement = null;
+    this._enableAudioButton = null;
+    this._autoplayFailed = null;
     this._roomId = null;
     this._startPromise = null;
     this._stopPromise = null;
@@ -94,7 +97,8 @@ class CityHealthAgora {
       if (this._cancelled) return false;
       AgoraRTC.setLogLevel?.(4);
       AgoraRTC.disableLogUpload?.();
-      const tokenRes = await this._post('/api/token', { flow });
+      const tokenRes = await this._reserveRoom(flow);
+      if (!tokenRes) return false;
       this._roomId = tokenRes.roomId;
       this._uid = tokenRes.uid;
       this._channelName = tokenRes.channel;
@@ -106,9 +110,12 @@ class CityHealthAgora {
       await this._client.join(tokenRes.appId, this._channelName, tokenRes.token, this._uid);
       if (this._cancelled) return false;
       this._localTrack = await AgoraRTC.createMicrophoneAudioTrack({
+        AEC: true,
         encoderConfig: { sampleRate: this._cfg.AUDIO.SAMPLE_RATE, stereo: false },
       });
       if (this._cancelled) return false;
+      const aec = this._localTrack.getMediaStreamTrack?.()?.getSettings?.()?.echoCancellation;
+      this._logVoice('microphone', { echoCancellation: typeof aec === 'boolean' ? aec : null });
       await this._client.publish([this._localTrack]);
       if (this._cancelled) return false;
       const startup = await this._post('/api/agent/start', {
@@ -133,10 +140,24 @@ class CityHealthAgora {
     }
   }
 
+  async _reserveRoom(flow) {
+    // A previous leave can be accepted while Agora is still stopping the agent.
+    // Only the room reservation is retried. The upstream join is issued once.
+    for (let attempt = 0; !this._cancelled; attempt++) {
+      try { return await this._post('/api/token', { flow }); }
+      catch (error) {
+        if (error.status !== 409 || attempt === 4) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    }
+  }
+
   stop() {
     if (this._stopPromise) return this._stopPromise;
     this._cancelled = true;
     this._startupRequest?.abort();
+    this._refreshRemoteAudio();
+    this._removeEnableAudioButton();
     this._stopPromise = (async () => {
       await this._startPromise;
       try { await Promise.all([this._releaseRoom(), this._cleanup()]); }
@@ -168,9 +189,15 @@ class CityHealthAgora {
    * Mute or unmute the local microphone.
    * @param {boolean} muted
    */
-  setMicMuted(muted) {
+  async setMicMuted(muted) {
     this._micMuted = muted;
-    if (this._localTrack) this._localTrack.setMuted(muted);
+    if (this._localTrack) {
+      try { await this._localTrack.setMuted(muted); }
+      catch {
+        if (!this._cancelled && this._localTrack) this._emit('error', { message: 'Could not change the microphone state.' });
+        return;
+      }
+    }
     this._emit('mic-muted', { muted });
   }
 
@@ -222,67 +249,37 @@ class CityHealthAgora {
      Call this once the user has clicked/tapped anything.
      ============================================================ */
   static resumeAudioContext() {
-    CityHealthAgora._resumeCtxStatic();
-  }
-
-  static _resumeCtxStatic() {
     try {
-      // Try Agora's internal context first
-      const agoraCtx = AgoraRTC.getAudioContext ? AgoraRTC.getAudioContext() : null;
-      if (agoraCtx && agoraCtx.state === 'suspended') agoraCtx.resume();
-    } catch {}
-    try {
-      // Also resume the global AudioContext used by the browser
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx) {
-        const ctx = new Ctx();
-        if (ctx.state === 'suspended') ctx.resume();
-      }
+      AgoraRTC.resumeAudioContext?.();
     } catch {}
   }
 
   _showEnableAudioBtn() {
-    if (document.getElementById('_ch_audio_btn_')) return;
+    if (this._cancelled || this._audioSuspended || !this._remoteTrack || this._enableAudioButton) return;
     const btn = document.createElement('button');
+    this._enableAudioButton = btn;
     btn.id = '_ch_audio_btn_';
+    btn.type = 'button';
     btn.textContent = '🔊 Tap to enable agent audio';
     btn.style.cssText =
       'position:fixed;bottom:90px;left:50%;transform:translateX(-50%);' +
       'background:#1d4ed8;color:#fff;border:none;border-radius:24px;' +
       'padding:12px 24px;font-size:15px;font-weight:600;cursor:pointer;z-index:9999;' +
       'box-shadow:0 4px 16px rgba(0,0,0,.25);';
-    btn.onclick = async () => {
-      await this._resumeAudioCtx();
-      if (this._remoteTrack) {
-        try { this._remoteTrack.setVolume(100); this._remoteTrack.play(); } catch {}
-      }
-      btn.remove();
+    btn.onclick = () => {
+      if (this._enableAudioButton !== btn) return;
+      this._removeEnableAudioButton();
+      if (this._cancelled || this._audioSuspended || !this._remoteTrack) return;
+      CityHealthAgora.resumeAudioContext();
+      // Retry only the currently selected SDK track within the user gesture.
+      this._refreshRemoteAudio(true);
     };
     document.body.appendChild(btn);
-    // Auto-remove after 30s
-    setTimeout(() => btn.remove(), 30000);
   }
 
-  async _resumeAudioCtx() {
-    // Try every known AudioContext path
-    const paths = [
-      () => AgoraRTC.getAudioContext && AgoraRTC.getAudioContext(),
-    ];
-    for (const getter of paths) {
-      try {
-        const ctx = getter();
-        if (ctx && ctx.state === 'suspended') await ctx.resume();
-      } catch {}
-    }
-    // Also create+resume a fresh AudioContext to unlock the browser
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx) {
-        const ctx = new Ctx();
-        if (ctx.state === 'suspended') await ctx.resume();
-        else ctx.close();
-      }
-    } catch {}
+  _removeEnableAudioButton() {
+    this._enableAudioButton?.remove();
+    this._enableAudioButton = null;
   }
 
 
@@ -319,26 +316,34 @@ class CityHealthAgora {
      ============================================================ */
   _bindClientEvents() {
     const c = this._client;
+    const current = () => !this._cancelled && this._client === c;
 
-    // Handle browsers that block autoplay
-    AgoraRTC.onAutoplayFailed = () => {
-      this._showEnableAudioBtn();
-    };
+    this._autoplayFailed = () => { if (current()) this._showEnableAudioBtn(); };
+    AgoraRTC.on?.('autoplay-failed', this._autoplayFailed);
 
     c.on('user-published', async (user, mediaType) => {
       const remoteUid = String(user.uid);
       const isAvatar = remoteUid === this._avatarUid;
       const isAgent = remoteUid === String(this._agentUid);
-      if (this._cancelled) return;
+      if (!current()) return;
+      if (mediaType === 'audio') this._logVoice('publisher', {
+        remoteUid: /^\d{1,10}$/.test(remoteUid) ? remoteUid : null,
+        role: isAvatar ? 'avatar' : isAgent ? 'agent' : 'other',
+      });
       if ((mediaType === 'video' && !isAvatar) || (mediaType === 'audio' && !isAgent && !isAvatar)) return;
+      const key = mediaType + ':' + remoteUid;
+      if (this._publications.has(key)) return;
+      const publication = {};
+      this._publications.set(key, publication);
 
       try {
         await c.subscribe(user, mediaType);
-        if (this._cancelled || this._client !== c) return;
+        if (!current() || this._publications.get(key) !== publication) return;
 
         if (mediaType === 'video') {
           const videoTrack = user.videoTrack;
           if (!videoTrack) {
+            this._publications.delete(key);
             return;
           }
 
@@ -349,61 +354,54 @@ class CityHealthAgora {
 
         if (mediaType === 'audio' && user.audioTrack) {
           this._remoteAudio.set(remoteUid, user.audioTrack);
-          await this._refreshRemoteAudio();
+          this._refreshRemoteAudio();
+        } else if (mediaType === 'audio') {
+          this._publications.delete(key);
         }
       } catch {
-        if (!this._cancelled) this._emit('error', { message: 'Remote media is unavailable.' });
+        if (!current() || this._publications.get(key) !== publication) return;
+        this._publications.delete(key);
+        this._emit('error', { message: 'Remote media is unavailable.' });
       }
     });
 
     c.on('user-unpublished', (user, mediaType) => {
-      if (mediaType === 'audio' && this._remoteAudio.delete(String(user.uid))) {
-        void this._refreshRemoteAudio();
-      }
-      if (mediaType === 'video' && this._avatarVideoTrack) {
-        const remoteUid = String(user.uid);
-        if (remoteUid === this._avatarUid || user.videoTrack === this._avatarVideoTrack) {
-          try { this._avatarVideoTrack.stop(); } catch {}
-          this._avatarVideoTrack = null;
-          this._avatarVideoContainer = null;
-          const container = this._getAvatarContainer();
-          if (container) container.classList.remove('has-avatar-video');
-        }
-      }
+      if (current()) this._forgetPublication(String(user.uid), mediaType);
     });
 
     c.on('user-left', (user) => {
+      if (!current()) return;
       const remoteUid = String(user.uid);
-      if (this._remoteAudio.delete(remoteUid)) void this._refreshRemoteAudio();
-      if (remoteUid === String(this._agentUid) && this._connected && !this._cancelled) {
+      if (remoteUid === String(this._agentUid) && this._connected && !this._audioSuspended) {
         this._emit('error', { message: 'The live voice session has ended.' });
         void this.stop();
       }
-      if (remoteUid === this._avatarUid && this._avatarVideoTrack) {
-        try { this._avatarVideoTrack.stop(); } catch {}
-        this._avatarVideoTrack = null;
-        this._avatarVideoContainer = null;
-        const container = this._getAvatarContainer();
-        if (container) container.classList.remove('has-avatar-video');
-      }
+      this._forgetPublication(remoteUid, 'audio');
+      this._forgetPublication(remoteUid, 'video');
     });
 
-    c.on('token-privilege-will-expire', () => this._renewToken(c));
+    c.on('token-privilege-will-expire', () => { if (current()) return this._renewToken(c); });
     c.on('token-privilege-did-expire', () => {
-      if (this._cancelled) return;
+      if (!current()) return;
       this._emit('error', { message: 'Connection lost. Reopen the voice session to continue.' });
       this.stop();
     });
 
     // Accept transcripts and UI signals only from the assigned agent UID.
     c.on('stream-message', (uid, data) => {
-      if (String(uid) !== String(this._agentUid) || this._cancelled) return;
+      if (!current() || String(uid) !== String(this._agentUid)) return;
       this._handleStreamMessage(data);
     });
 
     // Connection state changes
     c.on('connection-state-change', (curState, prevState) => {
-      if (curState === 'DISCONNECTED' && this._connected && !this._cancelled) {
+      if (!current()) return;
+      this._logVoice('connection', { state: curState });
+      if (curState === 'RECONNECTING' || curState === 'CONNECTED') {
+        this._audioSuspended = curState === 'RECONNECTING';
+        this._refreshRemoteAudio();
+      }
+      if (curState === 'DISCONNECTED' && this._connected) {
         this._emit('error', { message: 'Connection lost. Please try again.' });
         this.stop();
       }
@@ -411,6 +409,7 @@ class CityHealthAgora {
 
     // Network quality indicator
     c.on('network-quality', (stats) => {
+      if (!current()) return;
       this._emit('network-quality', {
         uplink:   stats.uplinkNetworkQuality,
         downlink: stats.downlinkNetworkQuality,
@@ -418,37 +417,49 @@ class CityHealthAgora {
     });
   }
 
-  async _refreshRemoteAudio() {
-    // Anam publishes synchronized speech from the avatar UID. Keep one audio source active.
-    const track = this._remoteAudio.get(this._avatarUid) ??
-      this._remoteAudio.get(String(this._agentUid)) ?? null;
-    if (this._cancelled || track === this._remoteTrack) return;
+  _forgetPublication(uid, mediaType) {
+    this._publications.delete(mediaType + ':' + uid);
+    if (mediaType === 'audio' && this._remoteAudio.delete(uid)) this._refreshRemoteAudio();
+    if (mediaType === 'video' && uid === this._avatarUid) {
+      try { this._avatarVideoTrack?.stop(); } catch {}
+      this._avatarVideoTrack = null;
+      this._avatarVideoContainer?.classList.remove('has-avatar-video');
+      this._avatarVideoContainer = null;
+    }
+  }
+
+  _logVoice(event, fields) {
+    console.info('[CityHealthAgora] ' + event, { channel: this._channelName, ...fields });
+  }
+
+  _refreshRemoteAudio(retry = false) {
+    // This switch is synchronous. Pending subscriptions can only offer a track,
+    // and SDK autoplay recovery uses the same stop-before-play path.
+    const avatar = this._remoteAudio.get(this._avatarUid);
+    const agent = this._remoteAudio.get(String(this._agentUid));
+    const track = this._cancelled || this._audioSuspended ? null : avatar ?? agent ?? null;
+    if (!retry && track === this._remoteTrack) return;
     this._stopVolumeMonitor();
-    try { this._remoteTrack?.stop(); } catch {}
+    try { this._remoteTrack?.stop(); }
+    catch {
+      this._removeEnableAudioButton();
+      if (!this._cancelled) this._emit('error', { message: 'Could not switch the voice audio source.' });
+      return;
+    }
     this._remoteTrack = track;
-    if (this._audioElement) this._audioElement.srcObject = null;
+    const role = track ? (track === avatar ? 'avatar' : 'agent') : null;
+    this._logVoice('audio selection', {
+      remoteUid: role === 'avatar' ? this._avatarUid : role === 'agent' ? String(this._agentUid) : null,
+      role, playback: track ? 'agora-sdk' : null, retry,
+    });
+    if (!track) this._removeEnableAudioButton();
     if (!track) return;
     try {
-      const audio = this._audioElement ?? document.createElement('audio');
-      if (!this._audioElement) {
-        this._audioElement = audio;
-        audio.autoplay = true;
-        audio.playsInline = true;
-        audio.hidden = true;
-        document.body.appendChild(audio);
-      }
-      audio.srcObject = new MediaStream([track.getMediaStreamTrack()]);
-      await audio.play();
+      track.play();
+      this._startVolumeMonitor();
     } catch {
-      await this._resumeAudioCtx();
-      if (!this._cancelled && track === this._remoteTrack) {
-        if (this._audioElement) this._audioElement.srcObject = null;
-        try { track.play(); } catch {
-          this._emit('error', { message: 'Remote audio is unavailable.' });
-        }
-      }
+      this._showEnableAudioBtn();
     }
-    if (!this._cancelled && track === this._remoteTrack) this._startVolumeMonitor();
   }
 
   /* ============================================================
@@ -606,23 +617,22 @@ class CityHealthAgora {
      Cleanup
      ============================================================ */
   async _cleanup() {
+    this._audioSuspended = true;
+    this._refreshRemoteAudio();
     this._stopVolumeMonitor();
     this._remoteAudio.clear();
+    this._publications.clear();
     this._pendingChunks.clear();
-    if (this._audioElement) {
-      this._audioElement.srcObject = null;
-      this._audioElement.remove();
-      this._audioElement = null;
+    this._removeEnableAudioButton();
+    if (this._autoplayFailed) {
+      AgoraRTC.off?.('autoplay-failed', this._autoplayFailed);
+      this._autoplayFailed = null;
     }
 
     if (this._localTrack) {
       try { this._localTrack.stop(); } catch {}
       try { this._localTrack.close(); } catch {}
       this._localTrack = null;
-    }
-    if (this._remoteTrack) {
-      try { this._remoteTrack.stop(); } catch {}
-      this._remoteTrack = null;
     }
     if (this._avatarVideoTrack) {
       try { this._avatarVideoTrack.stop(); } catch {}
@@ -632,12 +642,14 @@ class CityHealthAgora {
     const avatarContainer = this._getAvatarContainer();
     if (avatarContainer) avatarContainer.classList.remove('has-avatar-video');
     if (this._client) {
+      this._client.removeAllListeners?.();
       try { await this._client.leave(); } catch {}
       this._client = null;
     }
 
     this._agentUid    = null;
     this._connected   = false;
+    this._audioSuspended = false;
     this._micMuted    = false;
     this._channelName = null;
     this._setState('idle');

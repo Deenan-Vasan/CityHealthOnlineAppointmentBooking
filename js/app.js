@@ -78,6 +78,7 @@ let agentLineIdx = 0;
 let isWidgetOpen = false;
 let widgetDemo = false;
 let widgetAttempt = 0;
+let widgetStop = null;
 
 /* DOM refs (populated after DOMContentLoaded) */
 let widgetCard, fabBtn, widgetClose, openWidgetBtn, tabBtns;
@@ -262,6 +263,7 @@ function advanceDemoLine() {
    Open / close widget
    ============================================================ */
 async function openWidget() {
+  if (document.getElementById('bookingOverlay')?.classList.contains('is-open')) return;
   isWidgetOpen = true;
   widgetDemo = false;
   const attempt = ++widgetAttempt;
@@ -272,7 +274,7 @@ async function openWidget() {
   document.getElementById('agentTranscript').textContent = AGENT_LINES[activeTab][0];
   document.getElementById('userTranscript').textContent  = USER_LINES[activeTab];
 
-  await CITYHEALTH_CONFIG._configReady;
+  await Promise.all([CITYHEALTH_CONFIG._configReady, widgetStop]);
   if (!isWidgetOpen || attempt !== widgetAttempt) return;
   const patient = CITYHEALTH_CONFIG.LIVE_AGENT ? await window.CityHealthAuth.patient() : null;
   if (!isWidgetOpen || attempt !== widgetAttempt) return;
@@ -306,11 +308,13 @@ function startWidgetDemo() {
 
 async function closeWidget() {
   isWidgetOpen = false;
+  widgetAttempt++;
   widgetDemo = false;
   widgetCard.classList.remove('is-open');
 
-  if (window.cityHealthAgent) {
-    await window.cityHealthAgent.stop();
+  if (window.cityHealthAgent || widgetStop) {
+    widgetStop ??= window.cityHealthAgent.stop().finally(() => { widgetStop = null; });
+    await widgetStop;
   } else {
     setWidgetState('idle');
   }

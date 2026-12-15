@@ -28,10 +28,10 @@ function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
       room = getRoom(req.session, roomId);
     } else {
       if (!flows.includes(flow)) throw new HttpError(400, 'Unknown voice flow.');
-      if (agent.busy(req.session.user.id, flow)) throw new HttpError(409, 'A voice session is still open or being cleaned up.');
+      if (agent.busy(req.session.user.id)) throw new HttpError(409, 'A voice session is still open or being cleaned up.');
       for (const [id, current] of req.session.rooms) {
         if (current.expiresAt <= clock()) req.session.rooms.delete(id);
-        else if (current.flow === flow) throw new HttpError(409, 'This voice session is already open.');
+        else if (!current.closed) throw new HttpError(409, 'This voice session is already open.');
       }
       room = rtc.reserveRoom(req.session, flow);
     }
@@ -55,7 +55,7 @@ function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
       throw new HttpError(400, 'Invalid time zone.');
     }
     if (room.agentId || room.starting) throw new HttpError(409, 'This voice session already has an agent.');
-    if (agent.busy(req.session.user.id, room.flow)) throw new HttpError(409, 'A voice session is still open or being cleaned up.');
+    if (agent.busy(req.session.user.id)) throw new HttpError(409, 'A voice session is still open or being cleaned up.');
     room.starting = true;
     res.once('close', () => {
       if (!res.writableFinished) agent.stopRoom(room).catch(() => {});
