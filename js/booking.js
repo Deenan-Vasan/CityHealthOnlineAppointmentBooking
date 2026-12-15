@@ -469,12 +469,12 @@ async function startBookingAgent() {
   let _lastState     = null;
 
   bookingAgent.on('state-change', ({ state }) => {
-    if (!flowRunning) return;
+    if (!flowRunning || bookingAgent !== agent) return;
     _lastState = state;
 
     clearTimeout(_stateDebounce);
     _stateDebounce = setTimeout(() => {
-      if (!flowRunning || _lastState !== state) return;
+      if (!flowRunning || bookingAgent !== agent || !agent.isConnected || _lastState !== state) return;
       const map = { speaking:'speaking', listening:'listening', thinking:'thinking', idle:'listening' };
       setScreenState(currentStep, map[state] || 'speaking');
 
@@ -530,11 +530,14 @@ async function startBookingAgent() {
 
   /* ── Connection banner ── */
   bookingAgent.on('connected', () => {
-    showBookingBanner('Voice agent connected ✓', 'success');
+    document.getElementById('bookingOverlay').dataset.voiceMode = 'live';
   });
 
   bookingAgent.on('error', ({ message }) => {
-    if (flowRunning) showBookingBanner(message);
+    if (flowRunning && bookingAgent === agent) showBookingBanner(message);
+  });
+  bookingAgent.on('disconnected', () => {
+    if (flowRunning && bookingAgent === agent) offerBookingDemo();
   });
 
   setScreenState(2, 'connecting');
@@ -1446,11 +1449,31 @@ function showBookingBanner(msg, type = 'error') {
       'position:sticky;top:0;z-index:50;padding:8px 20px;font-size:12px;font-weight:600;text-align:center;';
     main.prepend(banner);
   }
+  banner.setAttribute('role', 'status');
   banner.textContent      = msg;
   banner.style.display    = 'block';
   banner.style.background = type === 'error' ? '#fee2e2' : type === 'success' ? '#dcfce7' : '#fef3c7';
   banner.style.color      = type === 'error' ? '#dc2626' : type === 'success' ? '#166534'  : '#92400e';
-  if (type !== 'error') setTimeout(() => { if (banner) banner.style.display = 'none'; }, 3000);
+  return banner;
+}
+
+function startBookingDemo() {
+  document.getElementById('bookingOverlay').dataset.voiceMode = 'demo';
+  resetBookingScreens();
+  goToStep(1);
+  showBookingBanner('Demo mode. No appointment will be reserved.', 'warn');
+  runDemoStep(1);
+}
+
+function offerBookingDemo() {
+  bookingAgent = null;
+  document.getElementById('bookingOverlay').dataset.voiceMode = 'failed';
+  const banner = showBookingBanner('Live voice is unavailable. You can continue in demo mode.');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Start demo';
+  button.addEventListener('click', startBookingDemo, { once: true });
+  banner.append(' ', button);
 }
 
 /* ============================================================
@@ -1469,6 +1492,7 @@ function onStepMicClick(step) {
     return;
   }
 
+  if (document.getElementById('bookingOverlay').dataset.voiceMode !== 'demo') return;
   // Demo fast-forward on listening state
   const pill = document.getElementById(`s${step}Pill`);
   if (!pill || !pill.classList.contains('is-listening')) return;
@@ -1497,11 +1521,15 @@ function onStepMicClick(step) {
    Open / close overlay
    ============================================================ */
 let bookingOpener;
+let bookingAttempt = 0;
 async function openBookingFlow() {
   const overlay = document.getElementById('bookingOverlay');
   if (!overlay || flowRunning) return;
 
   flowRunning        = true;
+  const attempt = ++bookingAttempt;
+  overlay.dataset.voiceMode = 'connecting';
+  document.getElementById('bookingBanner')?.remove();
   stepLocked         = false;
   lastUserText       = '';
   symptomMentionText = '';
@@ -1528,19 +1556,17 @@ async function openBookingFlow() {
 
   await CITYHEALTH_CONFIG._configReady;
   const patient = isLiveMode() && flowRunning ? await window.CityHealthAuth.patient() : null;
-  if (!flowRunning) return;
+  if (!flowRunning || attempt !== bookingAttempt) return;
   if (patient) {
     populatePatientCard(patient, true);
     showProfileCard();
     goToStep(2);
     setAgentText(2, 'Connecting to voice agent…');
-    if (await startBookingAgent() || !flowRunning) return;
-    bookingAgent = null;
-    resetBookingScreens();
-    goToStep(1);
+    if (await startBookingAgent() || !flowRunning || attempt !== bookingAttempt) return;
+    offerBookingDemo();
+    return;
   }
-  showBookingBanner('Demo mode. No appointment will be reserved.', 'warn');
-  runDemoStep(1);
+  startBookingDemo();
 }
 
 async function closeBookingFlow() {
@@ -1552,6 +1578,7 @@ async function closeBookingFlow() {
   const overlay = document.getElementById('bookingOverlay');
   if (!overlay) return;
   overlay.classList.remove('is-open');
+  delete overlay.dataset.voiceMode;
   overlay.setAttribute('aria-hidden', 'true');
   overlay.inert = true;
   bookingOpener?.focus();

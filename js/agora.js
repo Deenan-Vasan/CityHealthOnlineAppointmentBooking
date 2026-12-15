@@ -32,6 +32,7 @@ class CityHealthAgora {
     this._client      = null;
     this._localTrack  = null;
     this._remoteTrack = null;      // remote audio track
+    this._remoteAudio = new Map();
     this._avatarVideoTrack = null; // Anam avatar remote video track
     this._avatarUid = null;
     this._avatarVideoContainer = null;
@@ -110,11 +111,12 @@ class CityHealthAgora {
       if (this._cancelled) return false;
       await this._client.publish([this._localTrack]);
       if (this._cancelled) return false;
-      await this._post('/api/agent/start', {
+      const startup = await this._post('/api/agent/start', {
         roomId: this._roomId,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
       });
       if (this._cancelled) return false;
+      if (typeof startup?.agent_id !== 'string' || !startup.agent_id) throw new Error('Agent was not confirmed.');
       this._connected = true;
       this._setState('listening');
       this._emit('connected');
@@ -122,7 +124,8 @@ class CityHealthAgora {
     } catch (error) {
       if (!this._cancelled) {
         const message = error.status === 401 ? 'Sign in to use live voice.' :
-          'Failed to connect to the voice agent. Check microphone access and try again.';
+          error.status === 409 ? 'Live voice could not start. A previous session may still be closing.' :
+          'Live voice could not start. Try again in a moment.';
         this._emit('error', { message });
       }
       await Promise.all([this._releaseRoom(), this._cleanup()]);
@@ -133,6 +136,7 @@ class CityHealthAgora {
   stop() {
     if (this._stopPromise) return this._stopPromise;
     this._cancelled = true;
+    this._startupRequest?.abort();
     this._stopPromise = (async () => {
       await this._startPromise;
       try { await Promise.all([this._releaseRoom(), this._cleanup()]); }
@@ -326,7 +330,7 @@ class CityHealthAgora {
       const isAvatar = remoteUid === this._avatarUid;
       const isAgent = remoteUid === String(this._agentUid);
       if (this._cancelled) return;
-      if ((mediaType === 'video' && !isAvatar) || (mediaType === 'audio' && !isAgent)) return;
+      if ((mediaType === 'video' && !isAvatar) || (mediaType === 'audio' && !isAgent && !isAvatar)) return;
 
       try {
         await c.subscribe(user, mediaType);
@@ -343,45 +347,9 @@ class CityHealthAgora {
           return;
         }
 
-        if (mediaType === 'audio') {
-          // Retry up to 3 times if audioTrack isn't ready yet.
-          for (let i = 0; i < 3; i++) {
-            this._remoteTrack = user.audioTrack;
-            if (this._remoteTrack) break;
-            await new Promise(r => setTimeout(r, 400));
-          }
-          if (!this._remoteTrack) {
-            this._startVolumeMonitor();
-            return;
-          }
-
-
-          // Approach 1: Direct MediaStream -> <audio> element.
-          let audioEl = this._audioElement;
-          if (!audioEl) {
-            audioEl              = document.createElement('audio');
-            this._audioElement    = audioEl;
-            audioEl.autoplay     = true;
-            audioEl.playsInline  = true;
-            audioEl.controls     = false;
-            audioEl.style.cssText = 'position:fixed;bottom:-1px;left:-1px;width:1px;height:1px;opacity:.01;';
-            document.body.appendChild(audioEl);
-          }
-          try {
-            const mediaTrack = this._remoteTrack.getMediaStreamTrack();
-            if (mediaTrack) {
-              audioEl.srcObject = new MediaStream([mediaTrack]);
-              await audioEl.play();
-            }
-          } catch (e) {
-          }
-
-          // Approach 2: Agora built-in play() as fallback.
-          await this._resumeAudioCtx();
-          this._remoteTrack.setVolume(400);
-          this._remoteTrack.play();
-
-          this._startVolumeMonitor();
+        if (mediaType === 'audio' && user.audioTrack) {
+          this._remoteAudio.set(remoteUid, user.audioTrack);
+          await this._refreshRemoteAudio();
         }
       } catch {
         if (!this._cancelled) this._emit('error', { message: 'Remote media is unavailable.' });
@@ -389,9 +357,8 @@ class CityHealthAgora {
     });
 
     c.on('user-unpublished', (user, mediaType) => {
-      if (mediaType === 'audio' && String(user.uid) === String(this._agentUid)) {
-        this._stopVolumeMonitor();
-        this._remoteTrack = null;
+      if (mediaType === 'audio' && this._remoteAudio.delete(String(user.uid))) {
+        void this._refreshRemoteAudio();
       }
       if (mediaType === 'video' && this._avatarVideoTrack) {
         const remoteUid = String(user.uid);
@@ -407,8 +374,10 @@ class CityHealthAgora {
 
     c.on('user-left', (user) => {
       const remoteUid = String(user.uid);
-      if (String(user.uid) === String(this._agentUid)) {
-        this._stopVolumeMonitor();
+      if (this._remoteAudio.delete(remoteUid)) void this._refreshRemoteAudio();
+      if (remoteUid === String(this._agentUid) && this._connected && !this._cancelled) {
+        this._emit('error', { message: 'The live voice session has ended.' });
+        void this.stop();
       }
       if (remoteUid === this._avatarUid && this._avatarVideoTrack) {
         try { this._avatarVideoTrack.stop(); } catch {}
@@ -447,6 +416,39 @@ class CityHealthAgora {
         downlink: stats.downlinkNetworkQuality,
       });
     });
+  }
+
+  async _refreshRemoteAudio() {
+    // Anam publishes synchronized speech from the avatar UID. Keep one audio source active.
+    const track = this._remoteAudio.get(this._avatarUid) ??
+      this._remoteAudio.get(String(this._agentUid)) ?? null;
+    if (this._cancelled || track === this._remoteTrack) return;
+    this._stopVolumeMonitor();
+    try { this._remoteTrack?.stop(); } catch {}
+    this._remoteTrack = track;
+    if (this._audioElement) this._audioElement.srcObject = null;
+    if (!track) return;
+    try {
+      const audio = this._audioElement ?? document.createElement('audio');
+      if (!this._audioElement) {
+        this._audioElement = audio;
+        audio.autoplay = true;
+        audio.playsInline = true;
+        audio.hidden = true;
+        document.body.appendChild(audio);
+      }
+      audio.srcObject = new MediaStream([track.getMediaStreamTrack()]);
+      await audio.play();
+    } catch {
+      await this._resumeAudioCtx();
+      if (!this._cancelled && track === this._remoteTrack) {
+        if (this._audioElement) this._audioElement.srcObject = null;
+        try { track.play(); } catch {
+          this._emit('error', { message: 'Remote audio is unavailable.' });
+        }
+      }
+    }
+    if (!this._cancelled && track === this._remoteTrack) this._startVolumeMonitor();
   }
 
   /* ============================================================
@@ -605,6 +607,7 @@ class CityHealthAgora {
      ============================================================ */
   async _cleanup() {
     this._stopVolumeMonitor();
+    this._remoteAudio.clear();
     this._pendingChunks.clear();
     if (this._audioElement) {
       this._audioElement.srcObject = null;
@@ -613,12 +616,12 @@ class CityHealthAgora {
     }
 
     if (this._localTrack) {
-      this._localTrack.stop();
-      this._localTrack.close();
+      try { this._localTrack.stop(); } catch {}
+      try { this._localTrack.close(); } catch {}
       this._localTrack = null;
     }
     if (this._remoteTrack) {
-      this._remoteTrack.stop();
+      try { this._remoteTrack.stop(); } catch {}
       this._remoteTrack = null;
     }
     if (this._avatarVideoTrack) {
@@ -645,14 +648,16 @@ class CityHealthAgora {
      ============================================================ */
   async _post(path, body) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const starting = path === '/api/agent/start';
+    if (starting) this._startupRequest = controller;
+    const timeout = starting ? (this._cfg.AGENT_START_TIMEOUT_MS ?? 60000) + 25000 : 15000;
+    const timer = setTimeout(() => controller.abort(), timeout);
     try {
       const res = await fetch(this._cfg.SERVER_URL + path, {
         method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json', 'X-CityHealth-Request': '1' },
         body: JSON.stringify(body), keepalive: path === '/api/agent/stop',
       });
-      clearTimeout(timer);
       if (!res.ok) {
         const error = new Error('Voice request failed.');
         error.status = res.status;
@@ -661,6 +666,7 @@ class CityHealthAgora {
       return await res.json();
     } finally {
       clearTimeout(timer);
+      if (starting) this._startupRequest = null;
     }
   }
 }

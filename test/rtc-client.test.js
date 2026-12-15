@@ -9,6 +9,7 @@ test('browser RTC joins the server room, renews its scoped token, accepts only a
   const events = new Map();
   const actions = [];
   const requests = [];
+  let failStart = false;
   const grant = {
     roomId: 'room-fixture', appId: 'app-fixture', channel: 'channel-fixture',
     uid: 11, agentUid: 12, avatarUid: 13, token: 'browser-fixture-token',
@@ -29,7 +30,9 @@ test('browser RTC joins the server room, renews its scoped token, accepts only a
       const body = JSON.parse(options.body);
       requests.push([path, body]);
       assert.equal(options.headers['X-CityHealth-Request'], '1');
-      const result = path === '/api/token' ? (body.roomId ? { token: 'renewed-fixture-token' } : grant) : {};
+      if (failStart && path === '/api/agent/start') return { ok: false, status: 502 };
+      const result = path === '/api/token' ? (body.roomId ? { token: 'renewed-fixture-token' } : grant) :
+        path === '/api/agent/start' ? { agent_id: 'agent-fixture' } : {};
       return { ok: true, json: async () => result };
     },
   };
@@ -59,4 +62,17 @@ test('browser RTC joins the server room, renews its scoped token, accepts only a
   assert.deepEqual(requests[3], ['/api/agent/stop', { roomId: grant.roomId }]);
   assert.deepEqual(actions.slice(3), [['stop track'], ['close track'], ['leave']]);
   assert.equal(client.isConnected, false);
+
+  actions.length = 0;
+  requests.length = 0;
+  failStart = true;
+  let started = 0;
+  let startupError;
+  client.on('connected', () => started++);
+  client.on('error', ({ message }) => { startupError = message; });
+  assert.equal(await client.start('booking'), false);
+  assert.equal(started, 0);
+  assert.match(startupError, /Live voice could not start/);
+  assert.deepEqual(requests.at(-1), ['/api/agent/stop', { roomId: grant.roomId }]);
+  assert.deepEqual(actions.slice(2), [['stop track'], ['close track'], ['leave']]);
 });

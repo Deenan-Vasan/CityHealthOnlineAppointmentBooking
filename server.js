@@ -28,6 +28,7 @@ if (require.main === module) {
     const server = app.listen(config.port, config.host)
       .on('listening', () => {
         console.info('CityHealth server listening.');
+        app.locals.voiceAgent.recover();
         reconcile({ restart: true });
         scheduleReminders();
         notify();

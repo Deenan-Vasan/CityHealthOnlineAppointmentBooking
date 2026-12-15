@@ -52,6 +52,10 @@ function loadConfig(env) {
   if (!['https://api.agora.io', 'https://api.sd-rtn.com'].includes(base)) throw new Error('Invalid Agora API origin');
   const avatarUid = env.ANAM_AVATAR_RTC_UID || '987654321';
   if (!uidPattern.test(avatarUid) || Number(avatarUid) > 0xffffffff) throw new Error('Invalid avatar UID');
+  const startupTimeoutMs = Number(env.CITYHEALTH_AGENT_START_TIMEOUT_MS || 60000);
+  if (!Number.isInteger(startupTimeoutMs) || startupTimeoutMs < 1000 || startupTimeoutMs > 180000) {
+    throw new Error('Invalid agent startup timeout');
+  }
 
   const agora = {
     appId: env.AGORA_APP_ID,
@@ -64,6 +68,7 @@ function loadConfig(env) {
     anamKey: env.ANAM_API_KEY,
     avatarId: env.ANAM_AVATAR_ID,
     avatarUid: Number(avatarUid),
+    startupTimeoutMs,
     base,
   };
   const configured = value => typeof value === 'string' && value.trim() && !/^YOUR_/i.test(value);

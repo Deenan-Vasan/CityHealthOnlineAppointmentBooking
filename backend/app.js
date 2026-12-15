@@ -56,11 +56,13 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
   const reminders = createReminders({ db, repo: scheduling, clock, config: config.reminders, whatsapp, voice: outbound,
     whatsappConfig: config.whatsapp, voiceConfig: config.outboundVoice });
   app.locals.reminders = reminders;
+  const agent = createAgentService({ config: config.agora, rtc, transport, clock, appointments, db, logger });
+  app.locals.voiceAgent = agent;
   const auth = createAuth({ ...config, accounts, clock, onRevoke: session => {
     consultations.revokeSession(session);
+    for (const room of session.rooms.values()) agent.stopRoom(room).catch(() => {});
     if (stt) Promise.resolve().then(() => scribe.tick()).catch(() => logger.warn('CityHealth scribe reconciliation will be retried.'));
   } });
-  const agent = createAgentService({ config: config.agora, rtc, transport, clock, appointments });
 
   app.disable('x-powered-by');
   app.set('query parser', 'simple');
@@ -127,7 +129,10 @@ function createApp({ config, transport, sttAdapter, clinicalTransport, whatsappT
     rtc, agent, clock, appId: config.agora.appId, voiceEnabled: config.agora.enabled,
   }));
   api.get('/health', (_req, res) => res.json({ status: 'ok' }));
-  api.get('/config', (_req, res) => res.json({ voiceEnabled: config.agora.enabled }));
+  api.get('/config', (_req, res) => res.json({
+    voiceEnabled: config.agora.enabled,
+    ...(config.agora.enabled && { agentStartupTimeoutMs: config.agora.startupTimeoutMs }),
+  }));
   app.use('/api', api);
 
   app.get('/', (_req, res) => res.sendFile('index.html', { root, dotfiles: 'deny' }));

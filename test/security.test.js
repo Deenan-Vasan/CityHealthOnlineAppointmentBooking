@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { test, before, after } = require('node:test');
-const { AccessToken2, kRtcServiceType } = require('agora-token/src/AccessToken2');
+const { AccessToken2, kRtcServiceType, kRtmServiceType } = require('agora-token/src/AccessToken2');
 const { createApp } = require('../backend/app');
 const { loadConfig } = require('../backend/config');
 const { hashPassword } = require('../backend/services/auth');
@@ -18,6 +18,9 @@ let now = Date.now();
 let upstreamFailure = false;
 let pendingJoin;
 let onJoin;
+const stoppedAgents = new Set();
+let ambiguousJoin = false;
+let listResult;
 
 function mockTransport(url, options) {
   transportCalls.push({ url, options });
@@ -28,8 +31,17 @@ function mockTransport(url, options) {
     onJoin();
     return pendingJoin;
   }
+  if (url.endsWith('/join') && ambiguousJoin) {
+    return { ok: false, status: 504, headers: new Headers({ 'x-request-id': '9af1257c967b4c0cb782508a2dd5b132' }),
+      json: async () => ({ reason: 'TaskOperationTimeout', code: 504, detail: 'private material' }) };
+  }
+  if (url.includes('/agents?') && ambiguousJoin) {
+    return listResult;
+  }
   if (url.endsWith('/join')) return response({ agent_id: 'agent-fixture', private: 'fixture extra secret' });
   if (url.endsWith('/turns')) return response({ turns: [{ turn_id: 1, content: 'private test transcript' }] });
+  if (url.endsWith('/leave')) stoppedAgents.add(url.slice(0, -6).split('/').at(-1));
+  if (stoppedAgents.has(url.split('/').at(-1))) return response({ status: 'STOPPED' });
   return response({ status: 'RUNNING', private: 'fixture extra secret' });
 }
 const response = value => ({ ok: true, json: async () => value });
@@ -108,7 +120,7 @@ test('CORS rejects other origins and mutations require a JSON intent header', as
   assert.equal(allowed.headers.get('access-control-allow-origin'), origin);
   assert.equal(allowed.headers.get('access-control-allow-credentials'), 'true');
   assert.equal(allowed.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await allowed.json(), { voiceEnabled: true });
+  assert.deepEqual(await allowed.json(), { voiceEnabled: true, agentStartupTimeoutMs: 60000 });
   assert.equal((await request('/api/auth/login', { body: {}, addHeader: false })).status, 415);
   const malformed = await fetch(base + '/api/auth/login', { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-CityHealth-Request': '1' }, body: '{"password":' });
@@ -141,11 +153,13 @@ test('authentication, protected profile, and patient/doctor/administrator roles'
   }
 });
 
-function rtcPayload(token) {
+function rtcPayload(token, rtmUid) {
   assert.match(token, /^007/);
   const decoded = new AccessToken2();
   decoded.from_string(token);
-  assert.deepEqual(Object.keys(decoded.services), [String(kRtcServiceType)]);
+  assert.deepEqual(Object.keys(decoded.services), rtmUid === undefined ?
+    [String(kRtcServiceType)] : [String(kRtcServiceType), String(kRtmServiceType)]);
+  if (rtmUid !== undefined) assert.equal(decoded.services[kRtmServiceType].__user_id.toString(), rtmUid);
   const service = decoded.services[kRtcServiceType];
   return { channel: service.__channel_name.toString(), uid: service.__uid.toString(), seconds: decoded.expire };
 }
@@ -184,7 +198,8 @@ test('agent REST integration preserves providers, uses service-specific tokens, 
   assert.equal(properties.channel, room.channel);
   assert.equal(properties.agent_rtc_uid, String(room.agentUid));
   assert.deepEqual(properties.remote_rtc_uids, [String(room.uid)]);
-  assert.deepEqual(rtcPayload(properties.token), { channel: room.channel, uid: String(room.agentUid), seconds: 3600 });
+  assert.deepEqual(rtcPayload(properties.token, String(room.agentUid)),
+    { channel: room.channel, uid: String(room.agentUid), seconds: 3600 });
   assert.equal(properties.avatar.vendor, 'anam');
   assert.equal(properties.avatar.params.agora_uid, String(room.avatarUid));
   assert.deepEqual(rtcPayload(properties.avatar.params.agora_token),
@@ -194,7 +209,10 @@ test('agent REST integration preserves providers, uses service-specific tokens, 
   assert.equal(properties.tts.vendor, 'murf');
   assert.equal(properties.tts.params.model, 'FALCON');
   assert.equal(properties.parameters.data_channel, 'datastream');
-  assert.equal(properties.advanced_features.enable_rtm, false);
+  assert.equal(properties.parameters.enable_error_message, true);
+  assert.equal(properties.advanced_features.enable_rtm, true);
+  assert.ok(room.agentUid > 0 && room.agentUid <= 0x7fffffff);
+  assert.ok(room.uid > 0 && room.uid <= 0x7fffffff);
   assert.equal((await request('/api/agent/start', { cookie: ownerCookie, body: start })).status, 409);
   const status = '/api/agent/status/agent-fixture';
   const turns = '/api/agent/turns/agent-fixture';
@@ -230,6 +248,33 @@ test('closing during join stops the late agent and frees the room', async () => 
   } finally {
     pendingJoin = null;
     onJoin = null;
+  }
+});
+
+test('an ambiguous join uses the original channel to stop a recovered agent before retry', async () => {
+  const grant = await request('/api/token', { cookie: ownerCookie, body: { flow: 'booking' } });
+  const allocated = await grant.json();
+  ambiguousJoin = true;
+  let resolveList;
+  listResult = new Promise(resolve => { resolveList = resolve; });
+  try {
+    assert.equal((await request('/api/agent/start', { cookie: ownerCookie, body: { roomId: allocated.roomId } })).status, 502);
+    const list = transportCalls.find(call => call.url.includes('/agents?'));
+    assert.equal(new URL(list.url).searchParams.get('channel'), allocated.channel);
+    assert.equal(new URL(list.url).searchParams.get('state'), '0,1,2,3');
+    assert.equal((await request('/api/token', { cookie: ownerCookie, body: { flow: 'booking' } })).status, 409);
+    assert.equal(stoppedAgents.has('recovered-agent'), false);
+    assert.ok(!logs.flat().some(entry => typeof entry === 'object' && JSON.stringify(entry).includes('private material')));
+    assert.ok(logs.flat().some(entry => entry?.requestId === '9af1257c967b4c0cb782508a2dd5b132' &&
+      entry.upstreamStatus === 504 && entry.providerCode === 504 && entry.reason === 'TaskOperationTimeout' &&
+      entry.timeout === 'upstream_timeout' && Number.isInteger(entry.elapsedMs)));
+    resolveList(response({ data: { list: [{ agent_id: 'recovered-agent', status: 'RUNNING' }] } }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(stoppedAgents.has('recovered-agent'));
+    assert.equal((await request('/api/token', { cookie: ownerCookie, body: { flow: 'booking' } })).status, 200);
+  } finally {
+    resolveList(response({ data: { list: [] } }));
+    ambiguousJoin = false;
   }
 });
 

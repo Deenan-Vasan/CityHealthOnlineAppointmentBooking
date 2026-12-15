@@ -28,6 +28,7 @@ function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
       room = getRoom(req.session, roomId);
     } else {
       if (!flows.includes(flow)) throw new HttpError(400, 'Unknown voice flow.');
+      if (agent.busy(req.session.user.id, flow)) throw new HttpError(409, 'A voice session is still open or being cleaned up.');
       for (const [id, current] of req.session.rooms) {
         if (current.expiresAt <= clock()) req.session.rooms.delete(id);
         else if (current.flow === flow) throw new HttpError(409, 'This voice session is already open.');
@@ -54,25 +55,35 @@ function voiceRoutes({ rtc, agent, clock, appId, voiceEnabled }) {
       throw new HttpError(400, 'Invalid time zone.');
     }
     if (room.agentId || room.starting) throw new HttpError(409, 'This voice session already has an agent.');
+    if (agent.busy(req.session.user.id, room.flow)) throw new HttpError(409, 'A voice session is still open or being cleaned up.');
     room.starting = true;
+    res.once('close', () => {
+      if (!res.writableFinished) agent.stopRoom(room).catch(() => {});
+    });
     try {
-      room.agentId = await agent.start(room);
+      await agent.start(room, req.session.user.id);
       if (room.closed || req.session.revoked || room.expiresAt <= clock()) {
-        await agent.stopRoom(room);
         throw new HttpError(409, 'This voice session has ended.');
       }
       res.status(201).json({ agent_id: room.agentId });
+    } catch (error) {
+      room.closed = true;
+      throw error;
     } finally {
       room.starting = false;
-      if (room.closed && (!room.agentId || room.stopRequest)) req.session.rooms.delete(room.id);
+      if (room.closed) {
+        req.session.rooms.delete(room.id);
+        const stopped = agent.stopRoom(room).catch(() => {});
+        if (!room.reconcileUntil) await stopped;
+      }
     }
   }));
 
   router.post('/agent/stop', patient, voiceLimit, asyncRoute(async (req, res) => {
     const { roomId } = validateBody(req, ['roomId']);
     const room = getRoom(req.session, roomId, true);
-    await agent.stopRoom(room);
-    if (!room.starting) req.session.rooms.delete(room.id);
+    try { await agent.stopRoom(room); }
+    finally { if (!room.starting) req.session.rooms.delete(room.id); }
     res.json({ success: true });
   }));
 

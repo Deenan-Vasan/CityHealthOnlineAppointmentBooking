@@ -10,11 +10,11 @@ function canAccessAppointment(user, appointment) {
      (user?.role === 'doctor' && user.id === appointment.doctorId));
 }
 
-function allocateIdentities(avatarUid) {
+function allocateIdentities(avatarUid, maxUid = 0xffffffff) {
   const occupied = new Set([avatarUid]);
   function uid() {
     let value;
-    do { value = randomInt(1, 0xffffffff + 1); } while (occupied.has(value));
+    do { value = randomInt(1, maxUid + 1); } while (occupied.has(value));
     occupied.add(value);
     return value;
   }
@@ -28,8 +28,9 @@ function createRtcService(config, clock = Date.now) {
 
   function reserveRoom(session, flow) {
     requireEnabled();
+    // Engine v2 join validates its numeric RTC UIDs in the signed 32-bit range.
     return {
-      ...allocateIdentities(config.avatarUid),
+      ...allocateIdentities(config.avatarUid, 0x7fffffff),
       id: randomBytes(16).toString('hex'),
       channel: 'cityhealth-' + randomBytes(16).toString('hex'), flow,
       expiresAt: Math.min(session.expiresAt, clock() + 60 * 60 * 1000),
@@ -47,6 +48,10 @@ function createRtcService(config, clock = Date.now) {
     if (!Number.isInteger(uid) || uid < 1 || uid > 0xffffffff || seconds < 1 ||
         !/^[a-zA-Z0-9_-]{1,64}$/.test(room.channel)) {
       throw new HttpError(403, 'RTC access is unavailable.');
+    }
+    if (participant === 'agent') {
+      return RtcTokenBuilder.buildTokenWithRtm(config.appId, config.certificate, room.channel, String(uid),
+        RtcRole.PUBLISHER, seconds, seconds);
     }
     return RtcTokenBuilder.buildTokenWithUid(config.appId, config.certificate, room.channel, uid,
       RtcRole.PUBLISHER, seconds, seconds);

@@ -1,36 +1,80 @@
 'use strict';
 
 const fetch = require('node-fetch');
+const { setTimeout: delay } = require('node:timers/promises');
 const { HttpError } = require('../middleware/security');
 const prompts = require('../config/agent-prompts');
 
 const agentIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const agentStatuses = ['IDLE', 'STARTING', 'RUNNING', 'STOPPING', 'STOPPED', 'FAILED'];
+const terminal = ['STOPPED', 'FAILED'];
+const providerReasons = new Set([
+  'ServiceNotEnabled', 'AccountSuspended', 'InternalError', 'InvalidPermission',
+  'InvalidRequestBody', 'MissingRequiredField', 'InvalidFieldValue', 'ResourceQuotaLimitExceeded',
+  'ConcurrencyLimitExceeded', 'ServiceUnavailable', 'ResourceAllocationFailed',
+  'TaskConflict', 'TaskNotFound', 'TaskOperationTimeout', 'NotImplemented',
+]);
+const requestIdPattern = /^(?:[0-9a-f]{16,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i;
+const joinFields = ['agent_rtc_uid', 'remote_rtc_uids', 'idle_timeout', 'channel', 'token', 'avatar',
+  'llm', 'tts', 'asr', 'parameters', 'advanced_features'];
+const idleSeconds = 30;
 
-function createAgentService({ config, rtc, transport = fetch, clock, appointments }) {
+function createAgentService({ config, rtc, transport = fetch, clock, appointments, db, logger = console }) {
   const url = config.base + '/api/conversational-ai-agent/v2/projects/' + config.appId;
+  const authorization = 'Basic ' + Buffer.from(config.customerId + ':' + config.customerSecret).toString('base64');
+  const secrets = [config.appId, config.certificate, config.customerId, config.customerSecret,
+    config.openAiKey, config.murfKey, config.anamKey, config.avatarId].filter(Boolean);
+  const unavailable = () => new HttpError(502, 'The voice service is temporarily unavailable.');
+  const busy = (userId, flow) => Boolean(db.get(
+    'SELECT 1 FROM voice_agent_sessions WHERE user_id = ? AND flow = ?', userId, flow));
 
-  async function request(path, method = 'GET', payload) {
+  async function request(operation, path, { method = 'GET', payload, signal = AbortSignal.timeout(10000),
+    allowMissing = false } = {}) {
+    const started = performance.now();
+    let response, body, failure;
     try {
-      const response = await transport(url + path, {
-        method, redirect: 'error', size: 256 * 1024, signal: AbortSignal.timeout(10000),
-        headers: {
-          Authorization: 'Basic ' + Buffer.from(config.customerId + ':' + config.customerSecret).toString('base64'),
-          'Content-Type': 'application/json',
-        },
+      response = await transport(url + path, {
+        method, redirect: 'error', size: 256 * 1024, signal,
+        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
         body: payload && JSON.stringify(payload),
       });
-      if (!response.ok) {
-        if (method === 'POST' && path.endsWith('/leave') && response.status === 404) return {};
-        throw new Error('Upstream failure');
-      }
-      return path.endsWith('/leave') ? {} : await response.json();
-    } catch {
-      throw new HttpError(502, 'The voice service is temporarily unavailable.');
+      if (response.ok && operation === 'leave') await response.text?.();
+      else body = await response.json();
+      if (!response.ok) failure = 'http_error';
+    } catch (error) {
+      failure = signal.aborted || error?.code === 'ETIMEDOUT' ? 'timeout' :
+        response ? 'invalid_response' : 'transport_error';
     }
+    const rawCode = body?.code ?? body?.error_code;
+    const rawReason = body?.reason;
+    const code = Number.isSafeInteger(rawCode) || providerReasons.has(rawCode) ? rawCode : null;
+    const reason = providerReasons.has(rawReason) ? rawReason : failure ?? null;
+    const field = operation === 'join' && typeof body?.detail === 'string' &&
+      joinFields.find(name => body.detail.includes('properties.' + name));
+    const upstreamId = response?.headers?.get('x-request-id') ?? response?.headers?.get('x-agora-request-id')
+      ?? body?.request_id;
+    const requestId = typeof upstreamId === 'string' && requestIdPattern.test(upstreamId) &&
+      !secrets.some(secret => upstreamId.toLowerCase().includes(secret.toLowerCase())) ? upstreamId : null;
+    const timeout = failure === 'timeout' ? 'client_deadline' :
+      [408, 504].includes(response?.status) || reason === 'TaskOperationTimeout' ? 'upstream_timeout' : null;
+    if (failure || ['join', 'leave'].includes(operation)) {
+      const fields = { operation, upstreamStatus: response?.status ?? null, providerCode: code,
+        reason, requestId, elapsedMs: Math.round(performance.now() - started), timeout,
+        ...(field && { field }) };
+      if (failure && !(allowMissing && response?.status === 404)) logger.warn('CityHealth Agora request', fields);
+      else logger.info?.('CityHealth Agora request', fields);
+    }
+    if (allowMissing && response?.status === 404) return null;
+    if (failure) {
+      const error = unavailable();
+      error.ambiguous = !response || response.ok || response.status >= 500 || response.status === 409 ||
+        response.status === 408 || Boolean(timeout);
+      throw error;
+    }
+    return body;
   }
 
-  async function start(room) {
+  async function start(room, userId) {
     const booking = room.flow === 'booking';
     const systemPrompt = booking ? prompts.BOOKING_SYSTEM_PROMPT : prompts.AGENT_SYSTEM_PROMPT;
     const greeting = booking ? prompts.BOOKING_GREETING : prompts.AGENT_GREETING;
@@ -50,7 +94,7 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
         token: rtc.sign(room, 'agent'),
         agent_rtc_uid: String(room.agentUid),
         remote_rtc_uids: [String(room.participantUid)],
-        idle_timeout: 30,
+        idle_timeout: idleSeconds,
         avatar: {
           vendor: 'anam',
           enable: true,
@@ -82,40 +126,130 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
             voiceId: config.murfVoice, locale: 'en-IN', rate: 0, pitch: 0, model: 'FALCON', sample_rate: 24000,
           },
         },
-        parameters: { data_channel: 'datastream', opt_out: true },
-        advanced_features: { enable_tools: true, enable_rtm: false },
+        parameters: { data_channel: 'datastream', opt_out: true, enable_error_message: true },
+        advanced_features: { enable_tools: true, enable_rtm: true },
       },
     };
-    const result = await request('/join', 'POST', payload);
-    if (typeof result?.agent_id !== 'string' || !agentIdPattern.test(result.agent_id)) {
-      throw new HttpError(502, 'The voice service is temporarily unavailable.');
+    const cleanupDeadline = Date.now() + 2 * config.startupTimeoutMs + idleSeconds * 1000;
+    const acquired = db.run(`INSERT INTO voice_agent_sessions (user_id, flow, channel, reconcile_until)
+      VALUES (?, ?, ?, ?) ON CONFLICT(user_id, flow) DO NOTHING`, userId, room.flow, room.channel, cleanupDeadline);
+    if (!acquired.changes) throw new HttpError(409, 'A voice session is still open or being cleaned up.');
+    const signal = AbortSignal.timeout(config.startupTimeoutMs);
+    try {
+      const result = await request('join', '/join', { method: 'POST', payload, signal });
+      if (typeof result?.agent_id !== 'string' || !agentIdPattern.test(result.agent_id)) {
+        const error = unavailable();
+        error.ambiguous = true;
+        throw error;
+      }
+      room.agentId = result.agent_id;
+      db.run('UPDATE voice_agent_sessions SET agent_id = ? WHERE channel = ?', room.agentId, room.channel);
+      room.expiryTimer = setTimeout(() => stopRoom(room).catch(() => {}),
+        Math.max(1, room.expiresAt - clock())).unref();
+      let state = result.status;
+      while (!room.closed && state !== 'RUNNING') {
+        if (terminal.includes(state) || state === 'STOPPING') throw unavailable();
+        if (state !== undefined) await delay(500, undefined, { signal });
+        state = (await query(room.agentId, signal))?.status ?? 'UNKNOWN';
+      }
+      return room.agentId;
+    } catch (error) {
+      if (!room.agentId && error.ambiguous) {
+        // Listings can lag behind join. Keep checking the original channel before allowing another start.
+        room.reconcileUntil = cleanupDeadline;
+      }
+      if (signal.aborted && !error.status) {
+        logger.warn('CityHealth Agora startup deadline', { timeout: 'client_deadline' });
+      }
+      throw error.status ? error : unavailable();
     }
-    return result.agent_id;
+  }
+
+  function finish(room) {
+    clearTimeout(room.expiryTimer);
+    db.run('DELETE FROM voice_agent_sessions WHERE channel = ?', room.channel);
+    room.cleaned = true;
+  }
+
+  function scheduleCleanup(room) {
+    if (room.cleanupTimer) return;
+    room.cleanupTimer = setTimeout(() => {
+      room.cleanupTimer = null;
+      stopRoom(room).catch(() => {});
+    }, 3000).unref();
+  }
+
+  function query(agentId, signal) {
+    return request('status', '/agents/' + agentId, { allowMissing: true, signal });
+  }
+
+  async function clean(room) {
+    if (!room.agentId && room.reconcileUntil) {
+      const result = await request('list', '/agents?state=0,1,2,3&channel=' + encodeURIComponent(room.channel));
+      const list = result?.data?.list;
+      if (!Array.isArray(list) || list.some(item => typeof item?.agent_id !== 'string' ||
+          !agentIdPattern.test(item.agent_id))) throw unavailable();
+      if (list.length === 1 && !result.meta?.cursor) {
+        room.agentId = list[0].agent_id;
+        room.leaveSent = list[0].status === 'STOPPING';
+        db.run('UPDATE voice_agent_sessions SET agent_id = ? WHERE channel = ?', room.agentId, room.channel);
+        return clean(room);
+      }
+      if (!list.length && !result.meta?.cursor && Date.now() >= room.reconcileUntil) return finish(room);
+      // Only one join is sent for a room. Keep sweeping the exact channel through the uncertainty window.
+      for (const item of list) {
+        if (item.status !== 'STOPPING') {
+          await request('leave', '/agents/' + item.agent_id + '/leave', { method: 'POST', allowMissing: true });
+        }
+      }
+      return scheduleCleanup(room);
+    }
+    if (!room.agentId) return finish(room);
+    if (!room.leaveSent) {
+      const response = await request('leave', '/agents/' + room.agentId + '/leave', {
+        method: 'POST', allowMissing: true,
+      });
+      if (response === null) return finish(room);
+      room.leaveSent = true;
+    }
+    const result = await query(room.agentId);
+    if (result === null || terminal.includes(result.status)) return finish(room);
+    room.leaveSent = result.status === 'STOPPING';
+    scheduleCleanup(room);
   }
 
   async function stopRoom(room) {
     room.closed = true;
-    if (!room.agentId) return;
+    if (room.starting || room.cleaned) return;
     if (!room.stopRequest) {
-      room.stopRequest = request('/agents/' + room.agentId + '/leave', 'POST')
-        .catch(error => { room.stopRequest = null; throw error; });
+      room.stopRequest = clean(room).catch(error => {
+        scheduleCleanup(room);
+        throw error;
+      }).finally(() => { room.stopRequest = null; });
     }
     await room.stopRequest;
   }
 
+  function recover() {
+    if (!config.enabled) return;
+    for (const row of db.all('SELECT channel, agent_id, reconcile_until FROM voice_agent_sessions')) {
+      stopRoom({ channel: row.channel, agentId: row.agent_id, reconcileUntil: row.reconcile_until }).catch(() => {});
+    }
+  }
+
   async function status(room) {
-    const result = await request('/agents/' + room.agentId);
+    const result = await query(room.agentId);
     return { status: agentStatuses.includes(result?.status) ? result.status : 'UNKNOWN' };
   }
 
   async function turns(room) {
-    const result = await request('/agents/' + room.agentId + '/turns');
+    const result = await request('turns', '/agents/' + room.agentId + '/turns');
     return { turns: Array.isArray(result?.turns)
       ? result.turns.map(turn => turn?.turn_id).filter(Number.isSafeInteger).map(turn_id => ({ turn_id }))
       : [] };
   }
 
-  return { start, stopRoom, status, turns };
+  return { start, stopRoom, status, turns, busy, recover };
 }
 
 module.exports = { createAgentService };

@@ -76,6 +76,8 @@ let widgetState  = 'idle';
 let activeTab    = 'find';
 let agentLineIdx = 0;
 let isWidgetOpen = false;
+let widgetDemo = false;
+let widgetAttempt = 0;
 
 /* DOM refs (populated after DOMContentLoaded) */
 let widgetCard, fabBtn, widgetClose, openWidgetBtn, tabBtns;
@@ -153,7 +155,10 @@ function showConnectionBanner(msg, type = 'error') {
                             type === 'success'  ? '#dcfce7' : '#fef3c7';
   banner.style.color      = type === 'error'   ? '#dc2626' :
                             type === 'success'  ? '#166534' : '#92400e';
-  if (type !== 'error') setTimeout(() => { banner.style.display = 'none'; }, 3500);
+  if (type !== 'error') setTimeout(() => {
+    if (banner.textContent === msg) banner.style.display = 'none';
+  }, 3500);
+  return banner;
 }
 
 /* ============================================================
@@ -193,7 +198,7 @@ function initAgoraAgent() {
   /* Session disconnected */
   window.cityHealthAgent.on('disconnected', () => setWidgetState('idle'));
 
-  /* Error → fall back to demo mode */
+  /* Show a live connection error without starting the demo. */
   window.cityHealthAgent.on('error', ({ message }) => {
     showConnectionBanner('⚠ ' + message);
     setWidgetState('idle');
@@ -224,6 +229,7 @@ function onMicClick() {
     return;
   }
 
+  if (!widgetDemo) return;
   /* ── DEMO mode ── */
   switch (widgetState) {
     case 'idle':
@@ -257,6 +263,9 @@ function advanceDemoLine() {
    ============================================================ */
 async function openWidget() {
   isWidgetOpen = true;
+  widgetDemo = false;
+  const attempt = ++widgetAttempt;
+  document.getElementById('agoraBanner')?.remove();
   widgetCard.classList.add('is-open');
 
   agentLineIdx = 0;
@@ -264,25 +273,40 @@ async function openWidget() {
   document.getElementById('userTranscript').textContent  = USER_LINES[activeTab];
 
   await CITYHEALTH_CONFIG._configReady;
-  if (!isWidgetOpen) return;
+  if (!isWidgetOpen || attempt !== widgetAttempt) return;
   const patient = CITYHEALTH_CONFIG.LIVE_AGENT ? await window.CityHealthAuth.patient() : null;
-  if (!isWidgetOpen) return;
+  if (!isWidgetOpen || attempt !== widgetAttempt) return;
   if (patient) {
     document.getElementById('widgetModeText').textContent = 'Open the full voice booking flow for appointment selection.';
     document.getElementById('agentTranscript').textContent = 'Connecting to HealthBook AI…';
     document.getElementById('userTranscript').textContent = '';
     if (!window.cityHealthAgent) initAgoraAgent();
-    if (window.cityHealthAgent) await window.cityHealthAgent.start('widget');
-    else setWidgetState('speaking');
+    if (await window.cityHealthAgent?.start('widget') || !isWidgetOpen || attempt !== widgetAttempt) return;
+    const banner = showConnectionBanner('Live voice could not start. You can try the demo.');
+    document.getElementById('agentTranscript').textContent = 'Live voice is unavailable.';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Start demo';
+    button.addEventListener('click', () => {
+      banner.remove();
+      startWidgetDemo();
+    }, { once: true });
+    banner.append(' ', button);
   } else {
-    document.getElementById('widgetModeText').textContent = 'Scripted demo. Live availability is in the doctor directory.';
     if (CITYHEALTH_CONFIG.LIVE_AGENT) showConnectionBanner('Live voice requires a patient account. Demo mode is available.', 'warn');
-    setWidgetState('speaking');
+    startWidgetDemo();
   }
+}
+
+function startWidgetDemo() {
+  widgetDemo = true;
+  document.getElementById('widgetModeText').textContent = 'Scripted demo. Live availability is in the doctor directory.';
+  switchTab(activeTab);
 }
 
 async function closeWidget() {
   isWidgetOpen = false;
+  widgetDemo = false;
   widgetCard.classList.remove('is-open');
 
   if (window.cityHealthAgent) {
@@ -303,6 +327,7 @@ function switchTab(tab) {
     btn.classList.toggle('active', btn.dataset.tab === tab);
   });
 
+  if (!widgetDemo) return;
   document.getElementById('agentTranscript').textContent = AGENT_LINES[tab][0];
   document.getElementById('userTranscript').textContent  = USER_LINES[tab];
   setWidgetState('speaking');
