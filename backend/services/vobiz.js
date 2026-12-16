@@ -1,6 +1,6 @@
 'use strict';
 
-const { actions, phonePattern } = require('../config/whatsapp');
+const { actions, phonePattern, validVobizAuthId, validVobizAuthToken } = require('../config/whatsapp');
 const base = 'https://api.vobiz.ai/api/v1/Account/';
 
 class VobizError extends Error {
@@ -14,6 +14,7 @@ class VobizError extends Error {
 function createVobiz(config, transport = fetch) {
   const accountUrl = base + encodeURIComponent(config.authId) + '/WhatsApp';
   async function request(path, method = 'GET', body) {
+    if (!validVobizAuthId(config.authId) || !validVobizAuthToken(config.token)) throw new VobizError(0);
     try {
       const res = await transport(accountUrl + path, {
         method, redirect: 'error', signal: AbortSignal.timeout(8000),
@@ -45,21 +46,53 @@ function createVobiz(config, transport = fetch) {
   return { list, sync, send };
 }
 
+function channelTemplates(config, template, registry) {
+  return registry.filter(item => item.name === template.name && item.channel_id === config.channel &&
+    item.waba_id === config.waba && (item.account_id === undefined || item.account_id === config.authId));
+}
+
 function registeredTemplate(config, template, registry) {
-  const matches = registry.filter(item => item.name === template.name && item.language === template.language &&
-    item.channel_id === config.channel && item.waba_id === config.waba &&
-    (item.account_id === undefined || item.account_id === config.authId));
+  const matches = channelTemplates(config, template, registry).filter(item => item.language === template.language);
   return matches.length === 1 ? matches[0] : null;
 }
 
+const templateStatuses = new Set(['approved','pending','pending_review','rejected','paused','disabled']);
+function templateStatus(item) {
+  const state = String(item?.status || '').toLowerCase();
+  return templateStatuses.has(state) ? state : 'unavailable';
+}
+
 function templateReport(config, registry) {
-  const statuses = new Set(['approved','pending','pending_review','rejected','paused','disabled']);
+  return Object.values(config.templates).map(template => ({
+    name: template.name, language: template.language, status: templateStatus(registeredTemplate(config, template, registry)),
+    eligible: Boolean(templateSpec(config, template, registry)),
+  }));
+}
+
+function templateAuditReport(config, registry) {
   return Object.values(config.templates).map(template => {
-    const item = registeredTemplate(config, template, registry);
-    const state = String(item?.status || '').toLowerCase();
-    return { name: template.name, language: template.language, status: statuses.has(state) ? state : 'unavailable',
-      eligible: Boolean(templateSpec(config, template, registry)) };
+    const variants = channelTemplates(config, template, registry).map(item => {
+      const components = Array.isArray(item.components) ? item.components : [];
+      const body = components.find(part => part?.type === 'BODY')?.text;
+      const positions = typeof body === 'string' ? placeholderPositions(body) : [];
+      return {
+        language: typeof item.language === 'string' && /^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(item.language) ?
+          item.language : 'unknown',
+        status: templateStatus(item),
+        bodyParameterCount: positions.length,
+      };
+    });
+    const eligible = Boolean(templateSpec(config, template, registry));
+    const compatibility = !template.definition ? 'missing_definition' :
+      !registeredTemplate(config, template, registry) ? 'no_unique_language_match' :
+        eligible ? 'matches_reviewed_definition' : 'review_required';
+    return { name: template.name, configuredLanguage: template.language, providerVariants: variants,
+      compatibility, eligible, fields: template.definition?.parameters ?? [], buttons: template.definition?.buttons ?? [] };
   });
+}
+
+function placeholderPositions(text) {
+  return [...new Set([...text.matchAll(/\{\{([1-9]\d*)\}\}/g)].map(match => Number(match[1])))].sort((a, b) => a - b);
 }
 
 function templateSpec(config, template, registry) {
@@ -75,7 +108,7 @@ function templateSpec(config, template, registry) {
   if (headers.length !== Number(definition.header !== undefined) || footers.length !== Number(definition.footer !== undefined) ||
       (headers.length && (headers[0].format !== 'TEXT' || headers[0].text !== definition.header)) ||
       (footers.length && footers[0].text !== definition.footer)) return null;
-  const supplied = [...new Set([...definition.body.matchAll(/\{\{([1-9]\d*)\}\}/g)].map(match => Number(match[1])))].sort((a, b) => a - b);
+  const supplied = placeholderPositions(definition.body);
   if (/[{}]/.test(definition.body.replace(/\{\{[1-9]\d*\}\}/g, '')) ||
       supplied.length !== definition.parameters.length || supplied.some((position, index) => position !== index + 1)) return null;
   const buttons = item.components.filter(part => part.type === 'BUTTONS');
@@ -105,4 +138,4 @@ function makeTemplate(config, template, definition, appointment, replies, timeZo
   return { name: template.name, language: { code: template.language }, category: 'utility', components };
 }
 
-module.exports = { createVobiz, VobizError, templateSpec, templateReport, makeTemplate };
+module.exports = { createVobiz, VobizError, templateSpec, templateReport, templateAuditReport, makeTemplate };

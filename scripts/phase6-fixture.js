@@ -37,7 +37,7 @@ async function fixture(t, options = {}) {
     CITYHEALTH_WHATSAPP_ENABLED: options.disabled ? 'false' : 'true',
     CITYHEALTH_WHATSAPP_DRY_RUN: options.liveMock ? 'false' : 'true',
     CITYHEALTH_WHATSAPP_DATA_KEY: 'd'.repeat(64), CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN: origin,
-    VOBIZ_AUTH_ID: auth, VOBIZ_AUTH_TOKEN: 'synthetic account API token', VOBIZ_WHATSAPP_CHANNEL_ID: channel,
+    VOBIZ_AUTH_ID: auth, VOBIZ_AUTH_TOKEN: 'synthetic-account-api-token', VOBIZ_WHATSAPP_CHANNEL_ID: channel,
     VOBIZ_WHATSAPP_WABA_ID: waba, VOBIZ_WHATSAPP_PHONE_NUMBER_ID: phoneId, VOBIZ_WHATSAPP_BUSINESS_PHONE: business,
     VOBIZ_WHATSAPP_WEBHOOK_SECRET: secret, CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS: JSON.stringify(definitions), ...options.env,
   }, whatsappTransport: async (url, init) => {

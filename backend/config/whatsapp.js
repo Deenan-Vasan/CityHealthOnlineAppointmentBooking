@@ -8,6 +8,10 @@ const suffixes = {
 const events = Object.keys(suffixes);
 const phonePattern = /^\+[1-9]\d{6,14}$/;
 const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const validVobizAuthId = value => typeof value === 'string' && /^(?:MA|SA)_[A-Za-z0-9]+$/.test(value) &&
+  value === value.trim();
+const validVobizAuthToken = value => typeof value === 'string' && /^[!-~]+$/.test(value) &&
+  !/\s/.test(value) && !/^YOUR_/i.test(value);
 const actions = { confirm: 'Confirm Attendance', reschedule: 'Reschedule', cancel: 'Cancel Appointment' };
 const bodyFields = new Set(['bookingId', 'doctorName', 'appointmentDate', 'appointmentTime', 'consultationType', 'dashboardUrl']);
 
@@ -66,13 +70,13 @@ function whatsappConfig(env) {
         buttons.some(action => action !== 'dashboard'))) throw new Error('Invalid summary template details');
     template.definition = definition;
   }
-  const webhookReady = Boolean(/^MA_[A-Za-z0-9]+$/.test(authId || '') && /^\d{1,30}$/.test(waba || '') &&
+  const webhookReady = Boolean(validVobizAuthId(authId) && /^\d{1,30}$/.test(waba || '') &&
     /^\d{1,30}$/.test(phoneId || '') && webhookSecret && webhookSecret.length >= 24 && !/^YOUR_/.test(webhookSecret));
-  if (enabled && (!key || (!dryRun && (!webhookReady || !token || /^YOUR_/.test(token) ||
+  if (enabled && (!key || (!dryRun && (!webhookReady || !validVobizAuthToken(token) ||
       !uuidPattern.test(channel || '') || !phonePattern.test(businessPhone || '') ||
       origin === 'https://cityhealth.example')))) throw new Error('Incomplete WhatsApp configuration');
   return { enabled, dryRun, key, authId, token, channel, waba, webhookSecret, webhookReady, businessPhone, phoneId, timeZone, retention,
     dashboardUrl: origin + '/dashboard', templates, policy: 'whatsapp-appointment-v1' };
 }
 
-module.exports = { whatsappConfig, events, phonePattern, uuidPattern, actions };
+module.exports = { whatsappConfig, events, phonePattern, uuidPattern, actions, validVobizAuthId, validVobizAuthToken };
