@@ -90,6 +90,12 @@ function loadConfig(env) {
   const whatsapp = whatsappConfig({ ...env, CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN: env.CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN || canonicalOrigin });
   const outboundVoice = outboundVoiceConfig({ ...env, CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN:
     env.CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN || canonicalOrigin }, agora, whatsapp);
+  const mobile = mobileConfig(env, { host, origins, production, key: whatsapp.key });
+  const reminders = reminderConfig(env);
+  if (whatsapp.hold && (mobile.mode !== 'synthetic' || !whatsapp.dryRun || outboundVoice.enabled ||
+      reminders.enabled || env.CITYHEALTH_SCRIBE_ENABLED === 'true')) {
+    throw new Error('WhatsApp hold requires isolated mock verification, dry run and disabled secondary integrations');
+  }
   const liveNotifications = (whatsapp.enabled && !whatsapp.dryRun) || (outboundVoice.enabled && !outboundVoice.dryRun);
   if (production && liveNotifications && env.CITYHEALTH_LIVE_NOTIFICATIONS_AUTHORIZED !== 'true') {
     throw new Error('Live healthcare notifications require explicit deployment authorization');
@@ -100,7 +106,7 @@ function loadConfig(env) {
   }
   return { port, host, secureCookie, production, canonicalOrigin, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON),
     databasePath: path.resolve(env.CITYHEALTH_DATABASE_PATH || path.join(__dirname, '..', 'data', 'cityhealth.sqlite')), agora,
-    scribe: scribeConfig(env, agora), whatsapp, mobile: mobileConfig(env, { host, origins, production, key: whatsapp.key }), outboundVoice, reminders: reminderConfig(env) };
+    scribe: scribeConfig(env, agora), whatsapp, mobile, outboundVoice, reminders };
 }
 
 module.exports = { loadConfig, loadAccounts, accountId };

@@ -47,6 +47,7 @@ function notificationAnnouncement(status, startsAt) {
   if (!status) return 'You can view your appointment and check notification status in your dashboard.';
   const whatsapp = {
     queued: 'Your WhatsApp confirmation is queued.',
+    held_for_review: 'Your WhatsApp confirmation is queued for review.',
     sending: 'Your WhatsApp confirmation is being submitted.',
     accepted: 'The messaging provider accepted your WhatsApp confirmation.',
     sent: 'Your WhatsApp confirmation was sent.',

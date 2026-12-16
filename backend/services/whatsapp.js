@@ -1,6 +1,6 @@
 'use strict';
 
-const { createHmac, timingSafeEqual } = require('node:crypto');
+const { createHash, createHmac, timingSafeEqual } = require('node:crypto');
 const { phonePattern, uuidPattern } = require('../config/whatsapp');
 const { whatsappRepository } = require('../db/whatsapp');
 const { createVobiz, templateSpec, templateReport, makeTemplate, VobizError } = require('./vobiz');
@@ -107,6 +107,7 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     if (!config.enabled) return 'disabled';
     if (!repo.isCurrent(item, appointment) || item.expires_at <= clock()) return 'not_applicable';
     if (!repo.eligible(repo.contact(item.patient_id), item)) return 'skipped';
+    if (config.hold) return 'held_for_review';
     if (config.dryRun) return 'dry_run';
     const template = templateStatus('confirmation');
     return template === 'approved' ? 'queued' : template;
@@ -165,9 +166,82 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     });
   }
 
+  function reviewedConfirmation(bookingId, registry) {
+    if (!config.hold || !config.enabled || !/^CH-[A-F0-9]{18}$/.test(bookingId)) {
+      throw new HttpError(409, 'Use a committed Booking ID with WhatsApp held for review.');
+    }
+    const appointment = appointments.find(bookingId);
+    const item = db.get(`SELECT * FROM whatsapp_events WHERE appointment_id=? AND kind='confirmation'`, bookingId);
+    if (!appointment || item?.state !== 'queued' || item.attempt_count !== 0 ||
+        item.due_at > clock() || item.expires_at <= clock() || !repo.isCurrent(item, appointment)) {
+      throw new HttpError(409, 'No unattempted confirmation is available for that booking.');
+    }
+    const contact = repo.contact(item.patient_id);
+    const target = repo.verifiedDestination(item.patient_id);
+    if (!contact?.mobile_synthetic || !target || !permitsLive?.(target.phone, true) || !repo.eligible(contact, item)) {
+      throw new HttpError(409, 'The test destination must be allowlisted, independently verified and opted in.');
+    }
+    const template = config.templates.confirmation;
+    const definition = templateSpec(config, template, registry);
+    if (!definition || definition.buttons?.length) throw new HttpError(409, 'Confirmation template is unavailable for this test.');
+    const payload = makeTemplate(config, template, definition, appointment, {}, scheduling?.zone(item.patient_id));
+    const fields = payload.components[0].parameters.map(part => part.text);
+    const message = definition.body.replace(/\{\{([1-9]\d*)\}\}/g, (_, position) => fields[Number(position) - 1]);
+    const review = { bookingId, recipient: target.masked, verified: true, consent: true,
+      template: template.name, language: template.language, header: definition.header, message, footer: definition.footer,
+      automaticDelivery: false };
+    const scope = [config.authId, config.channel, config.waba, item.id, target.hash, target.verifiedAt, review];
+    const fingerprint = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+    return { item, contact, payload, review: { ...review, fingerprint } };
+  }
+
+  async function reviewConfirmation(bookingId) {
+    if (!config.hold || !config.enabled) throw new HttpError(409, 'WhatsApp hold is unavailable.');
+    return reviewedConfirmation(bookingId, await vobiz.list()).review;
+  }
+
+  async function releaseConfirmation(bookingId, fingerprint) {
+    if (!config.hold || !config.enabled) throw new HttpError(409, 'WhatsApp hold is unavailable.');
+    const registry = await vobiz.list();
+    const attempt = db.transaction(() => {
+      const { item, contact, payload, review } = reviewedConfirmation(bookingId, registry);
+      if (fingerprint !== review.fingerprint) throw new HttpError(409, 'The booking or destination changed. Review it again.');
+      return { ...repo.startAttempt(item, contact, []), expires: item.expires_at, payload };
+    });
+    await deliver(attempt, false);
+    const event = repo.event(attempt.id);
+    return { bookingId, state: event.state, providerIdRecorded: Boolean(event.provider_id) };
+  }
+
   function retryTime(header, number) {
     const raw = /^\d+$/.test(header || '') ? Number(header) * 1000 : Date.parse(header) - clock();
     return clock() + Math.max(30000 * 2 ** (number - 1), Number.isFinite(raw) ? raw : 0);
+  }
+
+  async function deliver(attempt, mayRetry) {
+    try {
+      const response = await vobiz.send(attempt.to, attempt.payload);
+      db.transaction(() => repo.accepted(attempt, response));
+    } catch (error) {
+      const code = error instanceof VobizError ? error.status : 0;
+      db.transaction(() => {
+        if (code === 429) {
+          providerPause = retryTime(error.retryAfter, attempt.number);
+          const retry = mayRetry && attempt.number < 4 && providerPause < attempt.expires;
+          repo.finishAttempt(attempt, retry ? 'queued' : 'failed', 'rate_limited', retry ? providerPause : null);
+        } else {
+          const unknown = code === 0 || code >= 500 || code === 408;
+          repo.finishAttempt(attempt, unknown ? 'unknown' : 'failed',
+            unknown ? 'outcome_unknown' : 'provider_rejected');
+        }
+      });
+      if (code === 429) return true;
+      if ([0, 401, 403, 408].includes(code) || code >= 500) {
+        providerPause = clock() + 60000;
+        return true;
+      }
+    }
+    return false;
   }
 
   async function tick() {
@@ -178,7 +252,7 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
         repo.maintenance();
         maintained = clock();
       }
-      if (!config.enabled || providerPause > clock()) return;
+      if (!config.enabled || config.hold || providerPause > clock()) return;
       const allowScheduled = !scheduling || scheduling.liveDispatch();
       const queue = db.all(`SELECT e.id FROM whatsapp_events e WHERE e.state='queued' AND e.due_at<=? AND e.expires_at>?
         AND (?=1 OR NOT EXISTS (SELECT 1 FROM reminder_jobs j WHERE j.whatsapp_id=e.id)) ORDER BY e.due_at,e.id LIMIT 15`,
@@ -204,33 +278,12 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
           db.transaction(() => repo.finishAttempt(attempt, 'dry_run'));
           continue;
         }
-        try {
-          const response = await vobiz.send(attempt.to, attempt.payload);
-          db.transaction(() => repo.accepted(attempt, response));
-        } catch (error) {
-          const code = error instanceof VobizError ? error.status : 0;
-          db.transaction(() => {
-            if (code === 429) {
-              providerPause = retryTime(error.retryAfter, attempt.number);
-              const retry = attempt.number < 4 && providerPause < attempt.expires;
-              repo.finishAttempt(attempt, retry ? 'queued' : 'failed', 'rate_limited', retry ? providerPause : null);
-            } else {
-              const unknown = code === 0 || code >= 500 || code === 408;
-              repo.finishAttempt(attempt, unknown ? 'unknown' : 'failed',
-                unknown ? 'outcome_unknown' : 'provider_rejected');
-            }
-          });
-          if (code === 429) return;
-          if ([0, 401, 403, 408].includes(code) || code >= 500) {
-            providerPause = clock() + 60000;
-            return;
-          }
-        }
+        if (await deliver(attempt, true)) return;
       }
     } finally { busy = false; }
   }
 
-  return { repo, tick, webhook, getTemplates, templateStatus, confirmationStatus, enqueueReminder: repo.enqueueReminder };
+  return { repo, tick, webhook, getTemplates, reviewConfirmation, releaseConfirmation, templateStatus, confirmationStatus, enqueueReminder: repo.enqueueReminder };
 }
 
 module.exports = { createWhatsApp, signed };

@@ -25,6 +25,7 @@ const eventFields = {
 
 function whatsappConfig(env) {
   const enabled = env.CITYHEALTH_WHATSAPP_ENABLED === 'true';
+  const hold = env.CITYHEALTH_DEV_WHATSAPP_HOLD === 'true';
   const dryRun = env.CITYHEALTH_WHATSAPP_DRY_RUN !== 'false';
   const key = /^[a-f0-9]{64}$/i.test(env.CITYHEALTH_WHATSAPP_DATA_KEY || '') ?
     Buffer.from(env.CITYHEALTH_WHATSAPP_DATA_KEY, 'hex') : null;
@@ -82,10 +83,10 @@ function whatsappConfig(env) {
   }
   const webhookReady = Boolean(validVobizAuthId(authId) && /^\d{1,30}$/.test(waba || '') &&
     /^\d{1,30}$/.test(phoneId || '') && webhookSecret && webhookSecret.length >= 24 && !/^YOUR_/.test(webhookSecret));
-  if (enabled && (!key || (!dryRun && (!webhookReady || !validVobizAuthToken(token) ||
+  if (enabled && (!key || ((!dryRun || hold) && (!webhookReady || !validVobizAuthToken(token) ||
       !uuidPattern.test(channel || '') || !phonePattern.test(businessPhone || '') ||
-      !linkOriginReady)))) throw new Error('Incomplete WhatsApp configuration');
-  return { enabled, dryRun, key, authId, token, channel, waba, webhookSecret, webhookReady, businessPhone, phoneId, timeZone, retention,
+      (!hold && !linkOriginReady))))) throw new Error('Incomplete WhatsApp configuration');
+  return { enabled, dryRun, hold, key, authId, token, channel, waba, webhookSecret, webhookReady, businessPhone, phoneId, timeZone, retention,
     dashboardUrl: origin + '/dashboard', linkOriginReady, templates, policy: 'whatsapp-appointment-v1' };
 }
 

@@ -26,6 +26,7 @@ window.CityHealthMobile = (() => {
   let busy = false;
   let profile;
   let profileRevision = 0;
+  let busyProfile = false;
 
   const errorText = error => error.feedback || 'The request could not be completed. Try again.';
   const value = (form, name) => form.elements[name].value;
@@ -154,10 +155,17 @@ window.CityHealthMobile = (() => {
     voiceLanguage.disabled = data.voiceConsent;
     voiceButton.textContent = data.voiceConsent ? 'Withdraw AI call consent' : 'Allow AI reminder calls';
 
+    renderHistory(data);
+  }
+
+  function renderHistory(data) {
     const activity = get('mobileNotificationHistory');
     activity.replaceChildren();
     const history = [
-      ...data.whatsappHistory.map(item => ({ label: 'WhatsApp · ' + item.kind + ' · ' + item.state, time: item.updatedAt })),
+      ...data.whatsappHistory.map(item => ({
+        label: 'WhatsApp · ' + item.kind + ' · ' + (item.state === 'accepted' ? 'accepted by provider' : item.state) + ' · ' + item.bookingId,
+        time: item.updatedAt, appointment: item.bookingId,
+      })),
       ...data.whatsappReplies.map(item => ({ label: 'WhatsApp reply · ' + item.action, time: item.occurredAt,
         appointment: item.action === 'confirm' ? null : item.bookingId })),
       ...data.voiceHistory.map(item => ({ label: 'AI reminder call · ' + (item.outcome || item.status), time: item.updatedAt,
@@ -234,6 +242,23 @@ window.CityHealthMobile = (() => {
     } finally { whatsappButton.disabled = voiceButton.disabled = false; }
   }
 
+  async function refreshHistory() {
+    if (panel.hidden || !profile || busyProfile) return;
+    const revision = profileRevision;
+    busyProfile = true;
+    try {
+      const update = await auth.request('/patients/me/contact');
+      if (revision !== profileRevision || panel.hidden) return;
+      if (update.whatsappConsent !== profile.whatsappConsent || update.whatsappVerified !== profile.whatsappVerified) {
+        render(update);
+      } else if (JSON.stringify(update.whatsappHistory) !== JSON.stringify(profile.whatsappHistory)) {
+        profile = update;
+        renderHistory(update);
+      }
+    } catch { /* Leave the last known delivery status visible. */ }
+    finally { busyProfile = false; }
+  }
+
   function clearWhatsAppCode() {
     whatsappCode.hidden = true;
     whatsappCode.querySelector('strong').textContent = '';
@@ -256,5 +281,5 @@ window.CityHealthMobile = (() => {
   window.addEventListener('cityhealth-time-zone', () => {
     if (!panel.hidden && profile) render(profile);
   });
-  return { show, refresh };
+  return { show, refresh, refreshHistory };
 })();

@@ -473,3 +473,51 @@ Vobiz publishes SMS documentation and describes WhatsApp Authentication template
 ## AWS EC2 deployment
 
 The [EC2 deployment runbook](deploy/ec2/README.md) contains the Nginx and systemd setup, database backup and migration procedure, and webhook configuration table. Keep production notification delivery gated by `CITYHEALTH_LIVE_NOTIFICATIONS_AUTHORIZED` and the individual provider controls.
+
+## Local HTTPS WhatsApp acceptance
+
+Use a separate synthetic database and expose only `POST /webhooks/whatsapp`. Keep the existing application and database on port 3000 separate from this exercise. Run these commands on your Mac:
+
+```sh
+npm run whatsapp:acceptance:init
+```
+
+The command prints a private temporary directory. It seeds synthetic appointments and writes a restricted `.env` and `credentials-acceptance.txt`. It leaves the project's original database and credentials alone. In the temporary `.env`, set `CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS` to the exact E.164 number you authorize. Restart the acceptance process whenever you change that file. The defaults use `CITYHEALTH_MOBILE_VERIFICATION=synthetic`, an owner-only `CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX`, and `CITYHEALTH_DATABASE_PATH` pointing to that directory's `synthetic-mobile.sqlite`. The generated `CITYHEALTH_WHATSAPP_DATA_KEY` protects the disposable database.
+
+The initialized file uses the configured `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN`, `VOBIZ_WHATSAPP_CHANNEL_ID`, `VOBIZ_WHATSAPP_WABA_ID`, `VOBIZ_WHATSAPP_PHONE_NUMBER_ID`, `VOBIZ_WHATSAPP_BUSINESS_PHONE`, the seven `VOBIZ_TEMPLATE_*_LANGUAGE` settings and `CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS`. It generates a separate `VOBIZ_WHATSAPP_WEBHOOK_SECRET` for the test subscription. Use `CITYHEALTH_WHATSAPP_ENABLED=true`, `CITYHEALTH_WHATSAPP_DRY_RUN=true` and `CITYHEALTH_DEV_WHATSAPP_HOLD=true` for the whole test. Hold mode disables automatic delivery. It requires isolated mock verification and keeps `CITYHEALTH_REMINDERS_ENABLED`, `CITYHEALTH_OUTBOUND_VOICE_ENABLED` and `CITYHEALTH_SCRIBE_ENABLED` false. Leave the webhook-only tunnel out of `ALLOWED_ORIGINS` and `CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN`. Join and summary links need a separate authorized dashboard origin with authenticated access.
+
+In separate terminals, start the acceptance app from the generated directory and run the proxy from the checkout. Set `cityhealth_checkout` to the absolute checkout path and `cityhealth_acceptance` to the printed directory.
+
+```sh
+cd "$cityhealth_acceptance"
+node "$cityhealth_checkout/server.js"
+```
+
+```sh
+cd "$cityhealth_checkout"
+npm run whatsapp:webhook-proxy -- 3001 3002
+```
+
+Install ngrok with `brew install ngrok`. Retrieve an agent authtoken from your ngrok account and configure it locally using a hidden prompt. The following commands use zsh.
+
+```zsh
+read -rs 'cityhealth_ngrok_token?ngrok agent token: '
+ngrok config add-authtoken "$cityhealth_ngrok_token"
+unset cityhealth_ngrok_token
+ngrok config check
+ngrok http http://127.0.0.1:3001 --inspect=false
+```
+
+Point ngrok at port 3001. The proxy forwards raw JSON only on the exact callback path, drops cookies and forwarded identity headers, and relay responses contain only the upstream status. The acceptance app is browsed locally at `http://127.0.0.1:3002`. [ngrok macOS installation](https://ngrok.com/download/mac-os) · [ngrok agent authentication](https://ngrok.com/docs/gateway/agent/authtokens)
+
+Add a separate AstroVani webhook subscription in the Vobiz console after reviewing existing subscriptions. Set the URL to the exact ngrok HTTPS forwarding URL plus `/webhooks/whatsapp`. Select `message.inbound` and `message.status`. Use the generated acceptance `VOBIZ_WHATSAPP_WEBHOOK_SECRET`. Vobiz POSTs JSON and sends `X-Webhook-Signature` as hex HMAC-SHA256 over the unchanged body. CityHealth returns HTTP 200 after durably applying an authenticated event. An unsigned request to the callback should return 401, and every other path should return 404. Keep the provider test subscription separate from existing integrations. [Vobiz webhook security](https://www.vobiz.ai/docs/whatsapp/webhooks) · [Vobiz WhatsApp event reference](https://www.vobiz.ai/docs/whatsapp/webhooks/events)
+
+1. Register a synthetic patient locally using the authorized number. Read the code from the private acceptance outbox with `node "$cityhealth_checkout/scripts/read-mock-otp.js" <challengeId>` while in the acceptance directory. Sign in and grant WhatsApp appointment consent. From the authorized handset, send the dashboard's WhatsApp verification challenge to AstroVani. The dashboard polls for signed updates and shows mock account verification separately from WhatsApp verification.
+2. Run the read-only template audit. In the acceptance directory use `node "$cityhealth_checkout/scripts/check-whatsapp-templates.js"`. Confirm the appointment-confirmation template is eligible. Join and summary can remain blocked during the webhook-only test.
+3. Book a future slot by voice, verify the actual Booking ID in both dashboards, and prepare the exact message from the committed appointment. From the acceptance directory run `node "$cityhealth_checkout/scripts/whatsapp-held-confirmation.js" preview CH-…`. The preview masks the recipient and includes the committed message, template and review fingerprint. Confirm the WhatsApp verification, consent and exact message before separately authorizing its release.
+4. After explicit authorization, run `node "$cityhealth_checkout/scripts/whatsapp-held-confirmation.js" release CH-… <fingerprint>` from the acceptance directory. It rechecks the exact booking, template, allowlist, WhatsApp verification and consent, then claims one unattempted confirmation. An ambiguous provider response stays unverified. An accepted response is distinct from a signed sent, delivered or read receipt. The local app continues to hold all other events. Confirm actual receipt with a signed status or handset observation.
+5. Stop the tunnel and remove only the temporary subscription, then stop the proxy and acceptance app. Verify the held event state and agent cleanup before archiving or deleting the disposable directory. Keep the source `.env` and database intact. On EC2, use the permanent HTTPS hostname and the same `/webhooks/whatsapp` route through Nginx. The temporary hold and mock OTP modes remain local-only.
+
+For a 401 on the callback check the exact signing secret and preserve the raw request body. For registry 401, 403 or 404 check the account credential pair and channel scope. For a queued confirmation check the hold, consent, verification and expiry. Review a 429 with Vobiz before authorizing a new test. A timeout or ambiguous provider outcome requires checking provider records or the signed status before any further send. For consent withdrawal, send STOP from the authorized number while the isolated subscription is enabled and check the dashboard.
+
+Keep PSTN testing separate until the WhatsApp acceptance is complete. A later reminder call test needs specific authorization, authenticated Agora-to-relay ingress, and the independently verified SIP settings described in the EC2 runbook.

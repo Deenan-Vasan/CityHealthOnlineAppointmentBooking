@@ -1140,7 +1140,7 @@ async function confirmVoiceReview(method, command) {
 }
 
 const voiceNotificationLabels = {
-  queued: 'Queued', sending: 'Submitting', accepted: 'Provider accepted', sent: 'Sent', delivered: 'Delivered',
+  queued: 'Queued', held_for_review: 'Queued for review', sending: 'Submitting', accepted: 'Provider accepted', sent: 'Sent', delivered: 'Delivered',
   read: 'Read', scheduled: 'Scheduled', dry_run: 'Dry-run', disabled: 'Provider or scheduler disabled',
   not_enabled: 'Not enabled', verification_required: 'Verification required', not_applicable: 'Not applicable',
   failed: 'Delivery failed', unknown: 'Delivery unverified', skipped: 'Skipped', expired: 'Window expired',

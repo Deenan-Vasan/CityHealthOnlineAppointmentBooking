@@ -152,6 +152,7 @@
 
   function refresh(background = false) {
     if (!user || document.hidden) return;
+    if (background === true && user.role === 'patient') void window.CityHealthMobile?.refreshHistory();
     if (listRequest) {
       if (background !== true) listQueued = true;
       return listRequest;
