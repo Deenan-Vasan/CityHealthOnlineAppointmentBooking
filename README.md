@@ -444,6 +444,8 @@ Use a main account Auth ID (`MA_`) or a subaccount Auth ID (`SA_`) that has acce
 
 The read-only `npm run whatsapp:templates` audit shows provider languages, approval statuses and body placeholder counts alongside local compatibility. Language codes are exact. Set each `VOBIZ_TEMPLATE_*_LANGUAGE` to the approved provider code, such as `en` when the registry lists `en`. Complete the reviewed `CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS` manifest before a template can be eligible. The audit does not infer parameter meanings from placeholder positions.
 
+For template review, record the exact body and static components from the provider registry and propose one CityHealth field per numbered placeholder. Compare body links and buttons separately. An approved template can contain a URL placeholder in its body and have an empty button list. Review whether the proposed link opens the authenticated dashboard on the authorized HTTPS origin. Treat a field the payload builder cannot supply, an unapproved disclosure, or a missing public origin as a blocker for the affected template. Keep the draft separate from the runtime manifest until the mappings are approved.
+
 ### Controlled delivery from the isolated development instance
 
 Use this procedure only after the holder of each test destination has explicitly authorized the test. Keep the original `.env` and acceptance database intact. Supply settings in the test process environment or an ignored, private test environment file. The application must listen on loopback, and the isolated directory and code outbox must each have mode `0700`.
