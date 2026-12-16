@@ -19,7 +19,7 @@ const bearer = (header, expected) => {
   return received.length === legitimate.length && timingSafeEqual(received, legitimate);
 };
 
-function createOutboundVoice({ db, appointments, contacts, registeredDestination, rtc, agora, config, transport, clock, logger, scheduling }) {
+function createOutboundVoice({ db, appointments, contacts, registeredDestination, rtc, agora, config, transport, clock, logger, scheduling, permitsLive = (_phone, synthetic) => !synthetic }) {
   const repo = outboundRepository(db, clock, agora.avatarUid);
   const provider = createOutboundAgora({ agora, config, rtc, transport });
   const working = new Map();
@@ -71,7 +71,7 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
     }
     const target = destination(appointment.patientId);
     const preferences = repo.preference(appointment.patientId);
-    if (!target || (live && target.synthetic) || !preferences?.enabled || preferences.consent_version !== config.policy ||
+    if (!target || (live && !permitsLive(target.phone, target.synthetic)) || !preferences?.enabled || preferences.consent_version !== config.policy ||
         target.hash !== preferences.destination_hash || target.verifiedAt !== preferences.destination_verified_at ||
         !Object.hasOwn(config.languages, preferences.language)) {
       throw new HttpError(409, 'Current voice-call consent and a verified destination are required.');
@@ -167,9 +167,10 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
       const { appointment } = optOut ? { appointment: null } : callContext(item);
       if (!record) {
         if (!item.verified_at) return { verified: false, instruction: 'Ask the caller to confirm this call in their signed-in CityHealth dashboard.' };
+        const timeZone = scheduling?.zone(item.patient_id) || config.timeZone;
         return { verified: true, doctor: appointment.doctorName,
-          appointment: new Intl.DateTimeFormat(item.language, { dateStyle: 'full', timeStyle: 'short', timeZone: config.timeZone })
-            .format(appointment.startsAt), timeZone: config.timeZone, dashboard: config.publicOrigin + '/dashboard' };
+          appointment: new Intl.DateTimeFormat(item.language, { dateStyle: 'full', timeStyle: 'short', timeZone })
+            .format(appointment.startsAt), timeZone, dashboard: config.publicOrigin + '/dashboard' };
       }
       if (!outcomes.has(body.outcome) || (requiresIdentity.has(body.outcome) && !item.verified_at)) {
         throw new HttpError(403, 'This response requires a verified participant.');

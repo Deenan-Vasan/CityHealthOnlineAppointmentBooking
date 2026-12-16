@@ -3,10 +3,9 @@
 const { createHmac, timingSafeEqual } = require('node:crypto');
 const { phonePattern, uuidPattern } = require('../config/whatsapp');
 const { whatsappRepository } = require('../db/whatsapp');
-const { createVobiz, templateSpec, makeTemplate, VobizError } = require('./vobiz');
+const { createVobiz, templateSpec, templateReport, makeTemplate, VobizError } = require('./vobiz');
 const { HttpError } = require('../middleware/security');
 
-const templateStatuses = new Set(['approved','pending','pending_review','rejected','paused','disabled']);
 
 function list(value) { return Array.isArray(value) ? value : []; }
 function signed(bytes, signature, secret) {
@@ -14,8 +13,8 @@ function signed(bytes, signature, secret) {
     timingSafeEqual(createHmac('sha256', secret).update(bytes).digest(), Buffer.from(signature, 'hex'));
 }
 
-function createWhatsApp({ db, appointments, config, transport, clock, logger, scheduling }) {
-  const repo = whatsappRepository(db, config, clock);
+function createWhatsApp({ db, appointments, config, transport, clock, logger, scheduling, permitsLive }) {
+  const repo = whatsappRepository(db, config, clock, permitsLive);
   const vobiz = createVobiz(config, transport);
   let registry = null;
   let checked = 0;
@@ -89,13 +88,7 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
       refresh = job;
       try { await job; } finally { if (refresh === job) refresh = null; }
     } else await refresh;
-    return Object.values(config.templates).map(template => {
-      const row = registry.find(item => item.name === template.name && item.language === template.language &&
-        item.channel_id === config.channel && item.waba_id === config.waba);
-      const status = typeof row?.status === 'string' ? row.status.toLowerCase() : '';
-      return { name: template.name, language: template.language, status: templateStatuses.has(status) ? status : 'unavailable',
-        eligible: Boolean(templateSpec(config, template, registry)) };
-    });
+    return templateReport(config, registry);
   };
 
   function templateStatus(kind) {

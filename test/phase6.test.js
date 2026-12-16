@@ -134,7 +134,7 @@ test('provider approval, utility category and exact reviewed components are all 
   const list = await f.wa.getTemplates(true);
   assert.equal(list.length, 7);
   assert.equal(list[0].eligible, false);
-  assert.equal(f.calls.filter(([url]) => url.endsWith('/sync')).length, 1);
+  assert.equal(f.calls.filter(([url]) => url.endsWith('/Template/Sync/')).length, 1);
 });
 
 test('the transactional clinical outbox queues only an approved generic summary alert', async t => {

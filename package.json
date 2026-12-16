@@ -7,7 +7,9 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node --test",
-    "db": "node scripts/cityhealth-db.js"
+    "db": "node scripts/cityhealth-db.js",
+    "otp:mock": "node scripts/read-mock-otp.js",
+    "whatsapp:templates": "node scripts/check-whatsapp-templates.js"
   },
   "dependencies": {
     "agora-token": "^2.0.5",

@@ -61,7 +61,7 @@ window.CityHealthMobile = (() => {
       }
       policies = { termsVersion: config.termsVersion, whatsappPolicy: config.whatsappPolicy, voicePolicy: config.voicePolicy };
       status.textContent = action === 'contact' ? 'Changing your number withdraws preferences for the previous destination.' :
-        'Use a reserved synthetic test number, such as +1 202 555 0100.';
+        'Use a reserved test number, such as +1 202 555 0100, or a number authorized for this development instance.';
       start.hidden = false;
       start.querySelector('input:not(:disabled)').focus();
     } catch (error) { if (dialog.open && mode === action) status.textContent = errorText(error); }
@@ -137,7 +137,7 @@ window.CityHealthMobile = (() => {
     profile = data;
     get('mobileContactName').textContent = data.name;
     get('mobileProfileTimezone').textContent = window.CityHealthTime.displayZone();
-    get('mobileContactIdentity').textContent = data.mobileVerified ? 'Verified account mobile · ' + data.maskedMobile :
+    get('mobileContactIdentity').textContent = data.mobileVerified ? (data.mockMobileVerification ? 'Mock-verified account mobile · ' : 'Verified account mobile · ') + data.maskedMobile :
       'No verified account mobile.';
     mobileEdit.textContent = data.registeredMobile ? 'Change and verify mobile' : 'Add and verify mobile';
     mobileEdit.disabled = !data.canVerifyMobile;

@@ -4,7 +4,8 @@ const { randomBytes, randomInt, timingSafeEqual } = require('node:crypto');
 const { HttpError } = require('../middleware/security');
 const { phonePattern } = require('../config/whatsapp');
 const { contactCrypto } = require('./contact-crypto');
-const { mobileDelivery, syntheticPhone } = require('./mobile-delivery');
+const { syntheticPhone } = require('../config/mobile');
+const { mobileDelivery } = require('./mobile-delivery');
 
 const minute = 60_000;
 const lifetime = 10 * minute;
@@ -56,8 +57,8 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
 
   function requireDelivery(phone) {
     if (!available) throw new HttpError(503, 'Mobile verification is currently unavailable.');
-    if (!syntheticPhone.test(phone) || !adapter.accepts(phone)) {
-      throw new HttpError(400, 'Use a reserved test number for local verification.');
+    if (!(syntheticPhone.test(phone) || config.recipients?.has(phone)) || !adapter.accepts(phone)) {
+      throw new HttpError(400, 'Use a reserved or authorized development test number.');
     }
   }
 
@@ -117,7 +118,9 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
       if (row.attempts === 4) consume(id);
       throw invalidCode();
     }
-    return { row, details: JSON.parse(crypto.open('mobile-challenge:' + id, row.details_sealed)) };
+    const details = JSON.parse(crypto.open('mobile-challenge:' + id, row.details_sealed));
+    if (!(syntheticPhone.test(details.phone) || config.recipients?.has(details.phone))) throw invalidCode();
+    return { row, details };
   }
 
   function consume(id) {
@@ -194,11 +197,12 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
   function readiness(patient) {
     const row = contact(patient);
     const voice = outbound.notificationStatus(patient);
-    const mobileVerified = Boolean(destination(patient));
+    const target = destination(patient);
+    const mobileVerified = Boolean(target);
     const registeredMobile = Boolean(row?.mobile_hash);
     const whatsappConsent = Boolean(row?.phone_hash && row.state !== 'withdrawn' && row.policy === whatsappPolicy);
-    const whatsappVerified = Boolean(whatsappConsent && row.state === 'verified' && !row.mobile_synthetic);
-    return { registeredMobile, mobileVerified, whatsappConsent, whatsappVerified,
+    const whatsappVerified = whatsappConsent && contacts.channelVerified(row);
+    return { registeredMobile, mobileVerified, mockMobileVerification: Boolean(target?.synthetic), whatsappConsent, whatsappVerified,
       voiceConsent: voice.optedIn, voiceVerified: Boolean(voice.verifiedNumber),
       setupIncomplete: !mobileVerified || (whatsappConsent && !whatsappVerified) ||
         (!whatsappConsent && !voice.optedIn) };
@@ -209,7 +213,7 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
     const voice = outbound.profile(patient);
     return { ...readiness(patient), name: accounts.patient(patient).name, maskedMobile: destination(patient)?.masked ?? null,
       canVerifyMobile: available, whatsappPolicy, voicePolicy: voice.policy, voiceLanguages: voice.languages,
-      voiceLanguage: voice.language, whatsappCanVerify: !contact(patient)?.mobile_synthetic && whatsApp.enabled && whatsApp.canVerify, whatsappHistory: whatsApp.messages,
+      voiceLanguage: voice.language, whatsappCanVerify: whatsApp.enabled && whatsApp.canVerify, whatsappHistory: whatsApp.messages,
       whatsappReplies: whatsApp.replies, voiceHistory: voice.calls };
   }
 

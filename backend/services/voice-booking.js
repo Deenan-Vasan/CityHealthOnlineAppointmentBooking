@@ -92,7 +92,7 @@ function createVoiceBooking({ appointments, prepareConsultation, agent, notifica
     const booking = result(appointment, true);
     room.bookingAnnouncement = announce(room, 'Your appointment is confirmed with ' + describe(appointment, proposal.timeZone) +
       '. Your booking ID is ' + appointment.id.replace('-', ' ').split('').join(' ') + '. ' +
-      notificationAnnouncement(booking.notifications));
+      notificationAnnouncement(booking.notifications, appointment.startsAt));
     room.bookingAnnounced = await room.bookingAnnouncement;
     return { ...booking, announced: room.bookingAnnounced };
   }

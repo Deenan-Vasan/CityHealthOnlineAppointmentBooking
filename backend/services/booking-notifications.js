@@ -43,7 +43,7 @@ function createBookingNotifications({ mobile, whatsapp, reminders, whatsappConfi
   return { readiness, status };
 }
 
-function notificationAnnouncement(status) {
+function notificationAnnouncement(status, startsAt) {
   if (!status) return 'You can view your appointment and check notification status in your dashboard.';
   const whatsapp = {
     queued: 'Your WhatsApp confirmation is queued.',
@@ -60,8 +60,10 @@ function notificationAnnouncement(status) {
     provider_unavailable: 'WhatsApp delivery is temporarily unavailable.',
     skipped: 'A WhatsApp confirmation is unavailable for this appointment.',
   };
+  const defaultCallTime = startsAt - status.voice.dueAt === 120 * 60_000;
   const voice = {
-    scheduled: 'An automated reminder call is planned, subject to attendance confirmation and delivery rules.',
+    scheduled: 'An automated reminder call is planned' + (defaultCallTime ? ' for two hours before your appointment' : '') +
+      ', subject to attendance confirmation and delivery rules.',
     queued: 'An automated reminder call is queued, subject to attendance confirmation and delivery rules.',
     disabled: 'Automated reminder calling is disabled.',
   };

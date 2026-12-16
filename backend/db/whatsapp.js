@@ -13,13 +13,15 @@ const states = ['accepted', 'sent', 'delivered', 'read'];
 const reminders = new Set(['reminder', 'join', 'followup']);
 const terminal = ['sent','delivered','read','failed','skipped','superseded','dry_run','unknown'];
 
-function whatsappRepository(db, config, clock) {
+function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic) => !synthetic) {
   const crypto = contactCrypto(config.key);
   const hash = crypto.digest;
   const contact = patient => db.get('SELECT * FROM whatsapp_contacts WHERE patient_id=?', patient);
   const event = id => db.get('SELECT * FROM whatsapp_events WHERE id=?', id);
   const destination = number => hash('destination', number);
-  const verified = row => row?.state === 'verified' && row.policy === config.policy && !row.mobile_synthetic;
+  const canVerify = row => !row?.mobile_synthetic || (row.phone_hash && permitsLive(open(row), true));
+  const channelVerified = row => Boolean(row?.state === 'verified' && row.policy === config.policy && canVerify(row));
+  const verified = row => channelVerified(row) && (config.dryRun || permitsLive(open(row), Boolean(row.mobile_synthetic)));
   const eligible = (row, item) => verified(row) && row.consent_at <= item.created_at &&
     db.get('SELECT active FROM users WHERE id=?', row.patient_id)?.active === 1;
 
@@ -48,7 +50,7 @@ function whatsappRepository(db, config, clock) {
       ORDER BY r.occurred_at DESC LIMIT 15`, patient, clock(), clock() - day);
     return { enabled: active, dryRun: config.dryRun, state: row?.state || 'off', policy: config.policy,
       consentAt: row?.consent_at ?? null, verifiedAt: row?.verified_at ?? null, maskedNumber: number ? '•••• ' + number.slice(-4) : null,
-      canVerify: Boolean(config.webhookReady && phonePattern.test(config.businessPhone || '')), messages, replies };
+      canVerify: Boolean(config.webhookReady && phonePattern.test(config.businessPhone || '') && canVerify(row)), messages, replies };
   }
 
   function setConsent(patient, number, policy) {
@@ -103,10 +105,11 @@ function whatsappRepository(db, config, clock) {
     if (!config.webhookReady || !phonePattern.test(config.businessPhone || '')) {
       throw new HttpError(503, 'Phone verification is not configured.');
     }
+    if (!canVerify(contact(patient))) throw new HttpError(409, 'WhatsApp verification is unavailable for this test destination.');
     const code = 'CITYHEALTH VERIFY ' + randomBytes(18).toString('base64url');
     const validUntil = clock() + 10 * 60000;
     const update = db.run(`UPDATE whatsapp_contacts SET challenge_hash=?,challenge_until=?
-      WHERE patient_id=? AND state='pending' AND policy=? AND phone_hash IS NOT NULL AND mobile_synthetic=0`,
+      WHERE patient_id=? AND state='pending' AND policy=? AND phone_hash IS NOT NULL`,
     hash('challenge', code), validUntil, patient, config.policy);
     if (!update.changes) throw new HttpError(409, 'Save a pending WhatsApp number first.');
     return { code, validUntil, link: 'https://wa.me/' + config.businessPhone.slice(1) };
@@ -114,9 +117,9 @@ function whatsappRepository(db, config, clock) {
 
   function confirmPhone(sender, text) {
     if (typeof text !== 'string' || !/^CITYHEALTH VERIFY [a-zA-Z0-9_-]{24}$/.test(text)) return;
-    const row = db.get(`SELECT * FROM whatsapp_contacts WHERE state='pending' AND mobile_synthetic=0 AND phone_hash=? AND
+    const row = db.get(`SELECT * FROM whatsapp_contacts WHERE state='pending' AND phone_hash=? AND
       challenge_hash=? AND challenge_until>? AND policy=?`, sender, hash('challenge', text), clock(), config.policy);
-    if (!row || db.get("SELECT 1 FROM whatsapp_contacts WHERE phone_hash=? AND state='verified'", sender) ||
+    if (!row || !canVerify(row) || db.get("SELECT 1 FROM whatsapp_contacts WHERE phone_hash=? AND state='verified'", sender) ||
         db.get('SELECT active FROM users WHERE id=?', row.patient_id)?.active !== 1) return;
     db.run(`UPDATE whatsapp_contacts SET state='verified',verified_at=?,updated_at=?,challenge_hash=NULL,challenge_until=NULL
       WHERE patient_id=?`, clock(), clock(), row.patient_id);
@@ -281,7 +284,7 @@ function whatsappRepository(db, config, clock) {
   }
 
   const matchesDestination = (phone, expected) => Boolean(config.key && phonePattern.test(phone) && destination(phone) === expected);
-  return { setConsent, clearContact, verifiedDestination, matchesDestination, contact, destination, eligible, enqueueScheduledReminder, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent,
+  return { setConsent, clearContact, channelVerified, verifiedDestination, matchesDestination, contact, destination, eligible, enqueueScheduledReminder, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent,
     event, update, startAttempt, finishAttempt, accepted, receipt, button, maintenance };
 }
 

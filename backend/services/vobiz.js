@@ -1,7 +1,7 @@
 'use strict';
 
 const { actions, phonePattern } = require('../config/whatsapp');
-const base = 'https://api.vobiz.ai/api/v1/messaging';
+const base = 'https://api.vobiz.ai/api/v1/Account/';
 
 class VobizError extends Error {
   constructor(status, retryAfter) {
@@ -12,9 +12,10 @@ class VobizError extends Error {
 }
 
 function createVobiz(config, transport = fetch) {
+  const accountUrl = base + encodeURIComponent(config.authId) + '/WhatsApp';
   async function request(path, method = 'GET', body) {
     try {
-      const res = await transport(base + path, {
+      const res = await transport(accountUrl + path, {
         method, redirect: 'error', signal: AbortSignal.timeout(8000),
         headers: { 'X-Auth-ID': config.authId, 'X-Auth-Token': config.token, Accept: 'application/json',
           ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -27,29 +28,44 @@ function createVobiz(config, transport = fetch) {
       throw new VobizError(0);
     }
   }
-  const templatesPath = '/channels/' + encodeURIComponent(config.channel) + '/templates';
+  const templatesPath = '/Channel/' + encodeURIComponent(config.channel) + '/Template/';
   async function list() {
     const result = await request(templatesPath);
     const items = Array.isArray(result) ? result : result?.items ?? result?.templates;
     if (!Array.isArray(items)) throw new VobizError(0);
     return items.filter(item => item && typeof item === 'object' && !Array.isArray(item));
   }
-  const sync = () => request(templatesPath + '/sync', 'POST');
+  const sync = () => request(templatesPath + 'Sync/', 'POST');
   function send(to, template) {
     if (!phonePattern.test(to) || template.category !== 'utility') throw new VobizError(400);
-    return request('/messages', 'POST', {
+    return request('/Message/', 'POST', {
       channel_id: config.channel, waba_id: config.waba, to, type: 'template', template,
     });
   }
   return { list, sync, send };
 }
 
+function registeredTemplate(config, template, registry) {
+  const matches = registry.filter(item => item.name === template.name && item.language === template.language &&
+    item.channel_id === config.channel && item.waba_id === config.waba &&
+    (item.account_id === undefined || item.account_id === config.authId));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function templateReport(config, registry) {
+  const statuses = new Set(['approved','pending','pending_review','rejected','paused','disabled']);
+  return Object.values(config.templates).map(template => {
+    const item = registeredTemplate(config, template, registry);
+    const state = String(item?.status || '').toLowerCase();
+    return { name: template.name, language: template.language, status: statuses.has(state) ? state : 'unavailable',
+      eligible: Boolean(templateSpec(config, template, registry)) };
+  });
+}
+
 function templateSpec(config, template, registry) {
   const definition = template.definition;
   if (!definition) return null;
-  const matches = registry.filter(item => item.name === template.name && item.language === template.language &&
-    item.channel_id === config.channel && item.waba_id === config.waba);
-  const item = matches.length === 1 ? matches[0] : null;
+  const item = registeredTemplate(config, template, registry);
   if (String(item?.status).toLowerCase() !== 'approved' || String(item.category).toUpperCase() !== 'UTILITY' ||
       !Array.isArray(item.components) || item.components.some(part => !['HEADER', 'BODY', 'FOOTER', 'BUTTONS'].includes(part.type))) return null;
   const bodies = item.components.filter(part => part.type === 'BODY');
@@ -89,4 +105,4 @@ function makeTemplate(config, template, definition, appointment, replies, timeZo
   return { name: template.name, language: { code: template.language }, category: 'utility', components };
 }
 
-module.exports = { createVobiz, VobizError, templateSpec, makeTemplate };
+module.exports = { createVobiz, VobizError, templateSpec, templateReport, makeTemplate };

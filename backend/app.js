@@ -51,14 +51,15 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
   const scribe = createScribe({ db, appointments, consultations, config: config.scribe, stt, draft, clock, logger });
   app.locals.scribe = scribe;
   const scheduling = reminderRepository(db, clock, config.reminders);
-  const whatsapp = createWhatsApp({ db, appointments, config: config.whatsapp, transport: whatsappTransport, clock, logger, scheduling });
+  const permitsLive = config.mobile?.permitsLive;
+  const whatsapp = createWhatsApp({ db, appointments, config: config.whatsapp, transport: whatsappTransport, clock, logger, scheduling, permitsLive });
   app.locals.whatsapp = whatsapp;
   const mobile = createMobile({ db, accounts, contacts: whatsapp.repo,
     config: config.mobile || { mode: 'off', key: config.whatsapp.key }, whatsappPolicy: config.whatsapp.policy,
     clock, adapter: mobileAdapter });
   app.locals.mobile = mobile;
   const outbound = createOutboundVoice({ db, appointments, contacts: whatsapp.repo, registeredDestination: mobile.destination, rtc, agora: config.agora,
-    config: config.outboundVoice, transport: outboundTransport, clock, logger, scheduling });
+    config: config.outboundVoice, transport: outboundTransport, clock, logger, scheduling, permitsLive });
   mobile.setOutbound(outbound);
   app.locals.outboundVoice = outbound;
   const reminders = createReminders({ db, repo: scheduling, clock, config: config.reminders, whatsapp, voice: outbound,

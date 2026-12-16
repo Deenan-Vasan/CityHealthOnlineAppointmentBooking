@@ -64,7 +64,7 @@ test('both channels use the outbox and current revision, and attendance suppress
   assert.equal(notifications.confirmation, 'queued');
   assert.equal(notifications.reminder.state, 'scheduled');
   assert.equal(notifications.voice.state, 'scheduled');
-  assert.match(f.speeches[0], /WhatsApp confirmation is queued.*automated reminder call is planned/);
+  assert.match(f.speeches[0], /WhatsApp confirmation is queued.*automated reminder call is planned for two hours before/);
   assert.doesNotMatch(f.speeches[0], /1202555|MRN|Synthetic patient/);
   assert.equal(f.jobs(appointment.id).length, 3);
   const detail = f.notifications.readiness(f.patient.id);

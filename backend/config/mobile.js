@@ -2,13 +2,24 @@
 
 const path = require('node:path');
 const { lstatSync } = require('node:fs');
+const { phonePattern } = require('./whatsapp');
 
+const syntheticPhone = /^\+120255501\d{2}$/;
 const loopback = new Set(['127.0.0.1', '[::1]', '::1', 'localhost']);
 
 function mobileConfig(env, { host, origins, production, key }) {
   const mode = env.CITYHEALTH_MOBILE_VERIFICATION || 'off';
   if (!['off', 'synthetic'].includes(mode)) throw new Error('Unknown mobile verification mode');
-  if (mode === 'off') return { mode, key };
+  const entries = (env.CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS || '').split(',').map(value => value.trim()).filter(Boolean);
+  if (entries.length && (mode !== 'synthetic' || production)) {
+    throw new Error('Development notification recipients require synthetic mobile verification');
+  }
+  if (entries.some(phone => !phonePattern.test(phone) || syntheticPhone.test(phone))) {
+    throw new Error('Development notification recipients require real E.164 numbers');
+  }
+  const recipients = new Set(entries);
+  const permitsLive = (phone, synthetic) => mode === 'synthetic' ? recipients.has(phone) : !synthetic;
+  if (mode === 'off') return { mode, key, permitsLive };
   if (production || !key || !loopback.has(host) ||
       origins.some(origin => !loopback.has(new URL(origin).hostname))) {
     throw new Error('Synthetic mobile verification requires loopback, a contact data key and a non-production environment');
@@ -31,7 +42,7 @@ function mobileConfig(env, { host, origins, production, key }) {
   if (databaseFile && (!databaseFile.isFile() || databaseFile.nlink !== 1 || databaseFile.uid !== process.getuid())) {
     throw new Error('Synthetic verification requires a separate, owner-controlled database file');
   }
-  return { mode, key, outbox };
+  return { mode, key, outbox, recipients, permitsLive };
 }
 
-module.exports = { mobileConfig };
+module.exports = { mobileConfig, syntheticPhone };

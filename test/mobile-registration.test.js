@@ -113,7 +113,7 @@ test('registration creates an email-free patient and MRN only after proof and pr
   const readiness = await f.request('/patients/me/notification-readiness', undefined, signed.cookie);
   const { whatsapp, voice, scheduler, ...patientReadiness } = readiness.data;
   assert.equal(whatsapp.enabled || voice.enabled || scheduler.enabled, false);
-  assert.deepEqual(patientReadiness, { registeredMobile: true, mobileVerified: true, whatsappConsent: false,
+  assert.deepEqual(patientReadiness, { registeredMobile: true, mobileVerified: true, mockMobileVerification: true, whatsappConsent: false,
     whatsappVerified: false, voiceConsent: false, voiceVerified: true, setupIncomplete: true });
   const slot = f.store.appointments.available('clinician', 0, Date.parse('2030-01-16'))[0];
   const booked = await f.request('/appointments', { slotId: slot.id }, signed.cookie);

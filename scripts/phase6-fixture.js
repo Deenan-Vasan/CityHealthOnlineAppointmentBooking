@@ -32,7 +32,7 @@ async function fixture(t, options = {}) {
   let rows = registry(options.approval, definitions);
   const sends = [];
   const calls = [];
-  const test = await makeFixture({ admin: options.admin, starts: options.starts, leadMs: options.leadMs,
+  const test = await makeFixture({ admin: options.admin, filename: options.filename, starts: options.starts, leadMs: options.leadMs,
     outboundTransport: options.outboundTransport, env: {
     CITYHEALTH_WHATSAPP_ENABLED: options.disabled ? 'false' : 'true',
     CITYHEALTH_WHATSAPP_DRY_RUN: options.liveMock ? 'false' : 'true',
@@ -42,11 +42,11 @@ async function fixture(t, options = {}) {
     VOBIZ_WHATSAPP_WEBHOOK_SECRET: secret, CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS: JSON.stringify(definitions), ...options.env,
   }, whatsappTransport: async (url, init) => {
     calls.push([url, init]);
-    assert.ok(url.startsWith('https://api.vobiz.ai/api/v1/messaging/'));
-    if (url.endsWith('/templates/sync')) return Response.json({ synced: rows.length });
-    if (url.endsWith('/templates')) return options.registryFailure ?
+    assert.ok(url.startsWith('https://api.vobiz.ai/api/v1/Account/' + auth + '/WhatsApp/'));
+    if (url.endsWith('/Template/Sync/')) return Response.json({ synced: rows.length });
+    if (url.endsWith('/Template/')) return options.registryFailure ?
       Response.json({}, { status: 503 }) : Response.json({ items: rows });
-    assert.ok(url.endsWith('/messages'));
+    assert.ok(url.endsWith('/Message/'));
     const body = JSON.parse(init.body);
     sends.push(body);
     if (options.send) return options.send(body, sends.length);
