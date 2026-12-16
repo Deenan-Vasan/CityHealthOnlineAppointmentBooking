@@ -1,0 +1,57 @@
+# Substitute CITYHEALTH_HOSTNAME with the authorized DNS name and install after issuing its certificate.
+log_format cityhealth_safe '$time_iso8601 $request_method $status $request_time $upstream_status';
+
+server {
+    listen 80 default_server;
+    server_name _;
+    access_log off;
+    error_log /dev/null crit;
+    return 444;
+}
+
+server {
+    listen 80;
+    server_name CITYHEALTH_HOSTNAME;
+    access_log off;
+    error_log /dev/null crit;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/letsencrypt;
+        try_files $uri =404;
+    }
+    location / {
+        return 308 https://CITYHEALTH_HOSTNAME$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    server_name CITYHEALTH_HOSTNAME;
+    if ($host != CITYHEALTH_HOSTNAME) { return 421; }
+
+    ssl_certificate /etc/letsencrypt/live/CITYHEALTH_HOSTNAME/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/CITYHEALTH_HOSTNAME/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    server_tokens off;
+
+    access_log /var/log/nginx/cityhealth-access.log cityhealth_safe;
+    # Nginx error log lines can include raw request URLs.
+    error_log /dev/null crit;
+    client_max_body_size 64k;
+    client_body_timeout 15s;
+
+    location ~ /\. { return 404; }
+
+    location / {
+        # Express is the only static-file server. It has a fixed asset allowlist.
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host CITYHEALTH_HOSTNAME;
+        proxy_set_header X-Forwarded-Host CITYHEALTH_HOSTNAME;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_read_timeout 190s;
+        proxy_cache off;
+    }
+}

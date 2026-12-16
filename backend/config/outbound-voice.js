@@ -1,5 +1,6 @@
 'use strict';
 
+const { isPublicHttpsOrigin } = require('./public-origin');
 const { phonePattern } = require('./whatsapp');
 const gateway = 'https://sipcm.agora.io/v1/api/pstn';
 const regions = new Set(['AREA_CODE_NA', 'AREA_CODE_EU', 'AREA_CODE_AS']);
@@ -56,7 +57,8 @@ function outboundVoiceConfig(env, agora, whatsapp) {
     /^Basic [a-zA-Z0-9+/=]+$/.test(authorization || '') &&
     /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/.test(sip.host || '') && safeSipPart(sip.username) && safeSipPart(sip.password) &&
     phonePattern.test(sip.callerId || '') && countries.length && present(relaySecret) && relaySecret.length >= 32 && (present(agora.murfVoice) || upper('LANGUAGES')) &&
-    upper('GATEWAY_CALLBACK_URL') && relayUrl.origin !== url.origin && publicOrigin !== 'https://cityhealth.example');
+    upper('GATEWAY_CALLBACK_URL') && relayUrl.origin !== url.origin &&
+    isPublicHttpsOrigin(publicOrigin) && isPublicHttpsOrigin(relayUrl.origin));
   if (enabled && (!whatsapp.key || !present(secret) || secret.length < 32 || (!dryRun && !liveReady))) {
     throw new Error('Incomplete outbound voice configuration');
   }

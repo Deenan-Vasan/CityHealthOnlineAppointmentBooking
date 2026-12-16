@@ -121,7 +121,9 @@ test('consultation availability is tied to the assigned booking and join window'
   const available = await (await request(url, doctor)).json();
   assert.equal(available.consultation.canJoin, true);
   assert.equal(available.consultation.status, 'ready');
-  assert.deepEqual(Object.keys(available.consultation).sort(), ['canJoin', 'endsAt', 'opensAt', 'rtcConfigured', 'status']);
+  assert.match(available.consultation.reference, /^CON-\d{4}-[A-F0-9]+$/);
+  assert.equal(available.consultation.reference, beforeWindow.consultation.reference);
+  assert.deepEqual(Object.keys(available.consultation).sort(), ['canJoin', 'endsAt', 'opensAt', 'reference', 'rtcConfigured', 'status']);
   await request('/api/appointments/' + appointment.id + '/cancel', patient, {});
   const cancelled = await (await request(url, doctor)).json();
   assert.equal(cancelled.consultation.canJoin, false);

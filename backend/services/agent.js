@@ -247,9 +247,10 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
 
   function recover() {
     if (!config.enabled) return;
-    for (const row of db.all('SELECT channel, agent_id, reconcile_until FROM voice_agent_sessions')) {
-      stopRoom({ channel: row.channel, agentId: row.agent_id, reconcileUntil: row.reconcile_until }).catch(() => {});
-    }
+    const sessions = db.all('SELECT channel, agent_id, reconcile_until FROM voice_agent_sessions');
+    return Promise.allSettled(sessions.map(row => stopRoom({
+      channel: row.channel, agentId: row.agent_id, reconcileUntil: row.reconcile_until,
+    })));
   }
 
   async function status(room) {

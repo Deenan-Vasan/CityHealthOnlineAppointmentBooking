@@ -83,7 +83,7 @@ function templateAuditReport(config, registry) {
       };
     });
     const eligible = Boolean(templateSpec(config, template, registry));
-    const compatibility = !template.definition ? 'missing_definition' :
+    const compatibility = linkOriginMissing(config, template.definition) ? 'public_origin_required' : !template.definition ? 'missing_definition' :
       !registeredTemplate(config, template, registry) ? 'no_unique_language_match' :
         eligible ? 'matches_reviewed_definition' : 'review_required';
     return { name: template.name, configuredLanguage: template.language, providerVariants: variants,
@@ -95,9 +95,15 @@ function placeholderPositions(text) {
   return [...new Set([...text.matchAll(/\{\{([1-9]\d*)\}\}/g)].map(match => Number(match[1])))].sort((a, b) => a - b);
 }
 
+function linkOriginMissing(config, definition) {
+  return config.linkOriginReady === false && Boolean(definition && (
+    definition.parameters.includes('dashboardUrl') || (definition.buttons || []).includes('dashboard') ||
+    [definition.header, definition.body, definition.footer].some(text => text?.includes(config.dashboardUrl))));
+}
+
 function templateSpec(config, template, registry) {
   const definition = template.definition;
-  if (!definition) return null;
+  if (!definition || linkOriginMissing(config, definition)) return null;
   const item = registeredTemplate(config, template, registry);
   if (String(item?.status).toLowerCase() !== 'approved' || String(item.category).toUpperCase() !== 'UTILITY' ||
       !Array.isArray(item.components) || item.components.some(part => !['HEADER', 'BODY', 'FOOTER', 'BUTTONS'].includes(part.type))) return null;
@@ -121,12 +127,18 @@ function templateSpec(config, template, registry) {
   return definition;
 }
 
-function makeTemplate(config, template, definition, appointment, replies, timeZone = config.timeZone) {
-  const date = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone }).format(appointment.startsAt);
-  const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
-    timeZone }).format(appointment.startsAt);
-  const values = { patientName: appointment.patientName, bookingId: appointment.id, doctorName: appointment.doctorName, appointmentDate: date,
-    appointmentTime: time, consultationType: 'Online consultation', dashboardUrl: config.dashboardUrl };
+function makeTemplate(config, template, definition, appointment, replies, timeZone = config.timeZone, context = {}) {
+  const date = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone });
+  const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZoneName: 'short', timeZone });
+  const format = (formatter, value) => Number.isSafeInteger(value) ? formatter.format(value) : undefined;
+  const values = {
+    patientName: appointment.patientName, bookingId: appointment.id, doctorName: appointment.doctorName,
+    appointmentDate: format(date, appointment.startsAt), appointmentTime: format(time, appointment.startsAt),
+    consultationType: 'Online consultation', dashboardUrl: config.dashboardUrl,
+    previousAppointmentDate: format(date, context.previousStartsAt), previousAppointmentTime: format(time, context.previousStartsAt),
+    previousConsultationDate: format(date, context.previousConsultationStartsAt),
+    consultationDate: format(date, context.consultationStartsAt), consultationReference: context.consultationReference,
+  };
   const parameters = definition.parameters.map(field => ({ type: 'text', text: values[field] }));
   if (parameters.some(item => typeof item.text !== 'string' || !item.text.trim() || item.text.length > 200 ||
       /[\x00-\x1f\x7f]/.test(item.text))) throw new VobizError(400);

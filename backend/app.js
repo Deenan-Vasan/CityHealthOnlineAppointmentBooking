@@ -76,6 +76,7 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
   } });
 
   app.disable('x-powered-by');
+  if (config.production) app.set('trust proxy', 'loopback');
   app.set('query parser', 'simple');
   app.use((_req, res, next) => {
     res.set({
@@ -86,6 +87,17 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
     });
     if (config.secureCookie) res.set('Strict-Transport-Security', 'max-age=31536000');
     next();
+  });
+
+  app.get('/api/ready', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!app.locals.draining) {
+      try {
+        db.get('SELECT 1 AS ready');
+        return res.json({ status: 'ready' });
+      } catch { /* Return a generic readiness result. */ }
+    }
+    res.status(503).json({ status: 'unavailable' });
   });
 
   app.post('/webhooks/whatsapp', rateLimit(300, 60000),
@@ -148,7 +160,10 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
   }));
   app.use('/api', api);
 
-  app.get('/', (_req, res) => res.sendFile('index.html', { root, dotfiles: 'deny' }));
+  app.get('/', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.sendFile('index.html', { root, dotfiles: 'deny' });
+  });
   app.get('/dashboard', auth.read, (req, res) => {
     res.set('Cache-Control', 'private, no-store');
     if (!req.session) return res.redirect('/?signin=1');
@@ -162,7 +177,10 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
     res.sendFile('index.html', { root, dotfiles: 'deny' });
   });
   for (const file of assets) {
-    app.get('/' + file, (_req, res) => res.sendFile(file, { root, dotfiles: 'deny' }));
+    app.get('/' + file, (_req, res) => {
+      if (file === 'index.html') res.set('Cache-Control', 'no-store');
+      res.sendFile(file, { root, dotfiles: 'deny', maxAge: config.production && file !== 'index.html' ? '5m' : 0 });
+    });
   }
   app.use((_req, _res, next) => next(new HttpError(404, 'Not found.')));
   app.use(errors(logger));

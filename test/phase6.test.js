@@ -108,7 +108,7 @@ test('approved template sends map reviewed fields and preserve accepted status i
   assert.equal(body.template.category, 'utility');
   assert.equal(body.template.components[0].parameters[0].text, booking.id);
   assert.equal(body.template.components[0].parameters[1].text, booking.doctorName);
-  assert.equal(body.template.components[0].parameters[4].text, 'https://appointments.example/dashboard');
+  assert.equal(body.template.components[0].parameters[4].text, 'https://appointments.cityhealth-fixtures.com/dashboard');
   assert.doesNotMatch(JSON.stringify(body), /MRN|grant|rtcToken/);
   assert.equal(f.eventFor(booking.id, 'confirmation').state, 'accepted');
   assert.equal(f.eventFor(booking.id, 'confirmation').provider_id, 'vobiz-1');
@@ -149,7 +149,7 @@ test('the transactional clinical outbox queues only an approved generic summary 
   await f.wa.tick();
   const template = f.sends.at(-1).template;
   assert.equal(template.name, 'cityhealth_consultation_summary');
-  assert.deepEqual(template.components[0].parameters, [{ type: 'text', text: 'https://appointments.example/dashboard' }]);
+  assert.deepEqual(template.components[0].parameters, [{ type: 'text', text: 'https://appointments.cityhealth-fixtures.com/dashboard' }]);
   assert.doesNotMatch(JSON.stringify(f.sends.at(-1)), /Synthetic confidential note|MRN/);
 });
 

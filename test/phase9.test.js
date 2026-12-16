@@ -41,7 +41,7 @@ test('offline CLI bootstrap, real startup, shutdown and restart preserve a booki
       cli('migrate');
       const migrated = openDatabase(filename);
       try {
-        assert.equal(migrated.get('PRAGMA user_version').user_version, 8);
+        assert.equal(migrated.get('PRAGMA user_version').user_version, 9);
         assert.deepEqual(migrated.all('PRAGMA foreign_key_check'), []);
       } finally { migrated.close(); }
       cli('bootstrap-admin', ['phase9-admin', 'Synthetic Administrator'], adminPassword);
@@ -72,7 +72,10 @@ test('offline CLI bootstrap, real startup, shutdown and restart preserve a booki
       for (const path of ['/', '/css/portal.css', '/js/portal.js', '/assets/cityhealth-consultation.jpg']) {
         assert.equal((await api(path)).status, 200, path);
       }
-      for (const path of ['/.env', '/.env.example', '/backend/db/migrations/001-initial.sql',
+      const readiness = await api('/api/ready');
+      assert.equal(readiness.status, 200);
+      assert.equal(readiness.headers.get('cache-control'), 'no-store');
+      for (const path of ['/.env', '/.env.whatsapp-template-review.json', '/deploy/ec2/cityhealth.service', '/.env.example', '/backend/db/migrations/001-initial.sql',
         '/CityHealthOnlineAppointmentBooking-main/server.js', '/data/synthetic.sqlite', '/.git/config']) {
         assert.equal((await api(path)).status, 404, path);
       }

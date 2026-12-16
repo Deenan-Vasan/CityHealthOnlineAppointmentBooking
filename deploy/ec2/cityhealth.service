@@ -1,0 +1,29 @@
+[Unit]
+Description=CityHealth API, frontend and notification workers
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/var/lib/cityhealth
+ConditionPathIsMountPoint=/var/lib/cityhealth
+
+[Service]
+Type=simple
+User=cityhealth
+Group=cityhealth
+WorkingDirectory=/opt/cityhealth/current
+EnvironmentFile=/etc/cityhealth/cityhealth.env
+ExecStart=/usr/bin/node /opt/cityhealth/current/server.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=75
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cityhealth
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=cityhealth
+
+[Install]
+WantedBy=multi-user.target

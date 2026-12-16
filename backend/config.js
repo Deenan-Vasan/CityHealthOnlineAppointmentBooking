@@ -1,5 +1,6 @@
 'use strict';
 
+const { isPublicHttpsOrigin } = require('./config/public-origin');
 const path = require('node:path');
 const { scribeConfig } = require('./config/scribe');
 const { whatsappConfig } = require('./config/whatsapp');
@@ -82,10 +83,24 @@ function loadConfig(env) {
   if (!secureCookie && !['127.0.0.1', '::1', 'localhost'].includes(host)) {
     throw new Error('Use secure cookies on non-loopback hosts');
   }
-  const whatsapp = whatsappConfig(env);
-  return { port, host, secureCookie, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON),
+  if (production && (!['127.0.0.1', '::1'].includes(host) || origins.some(origin => !isPublicHttpsOrigin(origin)))) {
+    throw new Error('Production requires loopback and authorized public HTTPS origins');
+  }
+  const canonicalOrigin = origins.find(isPublicHttpsOrigin);
+  const whatsapp = whatsappConfig({ ...env, CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN: env.CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN || canonicalOrigin });
+  const outboundVoice = outboundVoiceConfig({ ...env, CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN:
+    env.CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN || canonicalOrigin }, agora, whatsapp);
+  const liveNotifications = (whatsapp.enabled && !whatsapp.dryRun) || (outboundVoice.enabled && !outboundVoice.dryRun);
+  if (production && liveNotifications && env.CITYHEALTH_LIVE_NOTIFICATIONS_AUTHORIZED !== 'true') {
+    throw new Error('Live healthcare notifications require explicit deployment authorization');
+  }
+  if (production && [env.CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN, env.CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN]
+    .some(value => value && (!isPublicHttpsOrigin(value) || !origins.includes(value)))) {
+    throw new Error('Notification origins must be authorized public HTTPS origins');
+  }
+  return { port, host, secureCookie, production, canonicalOrigin, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON),
     databasePath: path.resolve(env.CITYHEALTH_DATABASE_PATH || path.join(__dirname, '..', 'data', 'cityhealth.sqlite')), agora,
-    scribe: scribeConfig(env, agora), whatsapp, mobile: mobileConfig(env, { host, origins, production, key: whatsapp.key }), outboundVoice: outboundVoiceConfig(env, agora, whatsapp), reminders: reminderConfig(env) };
+    scribe: scribeConfig(env, agora), whatsapp, mobile: mobileConfig(env, { host, origins, production, key: whatsapp.key }), outboundVoice, reminders: reminderConfig(env) };
 }
 
 module.exports = { loadConfig, loadAccounts, accountId };

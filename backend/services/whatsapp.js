@@ -155,7 +155,8 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
       const attempt = repo.startAttempt(item, repo.contact(item.patient_id), buttons);
       try {
         return { ...attempt, expires: item.expires_at,
-          payload: makeTemplate(config, template, definition, appointment, attempt.replies, scheduling?.zone(item.patient_id)) };
+          payload: makeTemplate(config, template, definition, appointment, attempt.replies, scheduling?.zone(item.patient_id),
+            repo.payloadContext(item, appointment)) };
       } catch (error) {
         if (!(error instanceof VobizError)) throw error;
         repo.finishAttempt(attempt, 'failed', 'invalid_parameters');

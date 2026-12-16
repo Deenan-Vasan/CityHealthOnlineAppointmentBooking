@@ -1,5 +1,7 @@
 'use strict';
 
+const { isPublicHttpsOrigin } = require('./public-origin');
+
 const suffixes = {
   confirmation: 'appointment_confirmation', reminder: 'appointment_reminder', join: 'consultation_join',
   rescheduled: 'appointment_rescheduled', cancelled: 'appointment_cancelled', summary: 'consultation_summary',
@@ -13,7 +15,13 @@ const validVobizAuthId = value => typeof value === 'string' && /^(?:MA|SA)_[A-Za
 const validVobizAuthToken = value => typeof value === 'string' && /^[!-~]+$/.test(value) &&
   !/\s/.test(value) && !/^YOUR_/i.test(value);
 const actions = { confirm: 'Confirm Attendance', reschedule: 'Reschedule', cancel: 'Cancel Appointment' };
-const bodyFields = new Set(['bookingId', 'doctorName', 'appointmentDate', 'appointmentTime', 'consultationType', 'dashboardUrl']);
+const bodyFields = new Set(['patientName', 'bookingId', 'doctorName', 'appointmentDate', 'appointmentTime', 'consultationType', 'dashboardUrl']);
+
+const eventFields = {
+  rescheduled: new Set(['previousAppointmentDate', 'previousAppointmentTime']),
+  followup: new Set(['previousConsultationDate']),
+  summary: new Set(['patientName', 'bookingId', 'doctorName', 'consultationDate', 'consultationReference', 'dashboardUrl']),
+};
 
 function whatsappConfig(env) {
   const enabled = env.CITYHEALTH_WHATSAPP_ENABLED === 'true';
@@ -29,6 +37,7 @@ function whatsappConfig(env) {
   const phoneId = env.VOBIZ_WHATSAPP_PHONE_NUMBER_ID;
   const timeZone = env.CITYHEALTH_WHATSAPP_TIME_ZONE || 'Asia/Kolkata';
   const origin = env.CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN || 'https://cityhealth.example';
+  const linkOriginReady = isPublicHttpsOrigin(origin);
   const url = new URL(origin);
   if (url.origin !== origin || url.protocol !== 'https:') throw new Error('Invalid WhatsApp public origin');
   new Intl.DateTimeFormat('en-US', { timeZone });
@@ -45,12 +54,14 @@ function whatsappConfig(env) {
   const manifest = env.CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS ? JSON.parse(env.CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS) : {};
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('Invalid WhatsApp template definitions');
   for (const [name, definition] of Object.entries(manifest)) {
-    const template = Object.values(templates).find(item => item.name === name);
+    const kind = events.find(kind => templates[kind].name === name);
+    const template = templates[kind];
     if (!template || !definition || typeof definition.body !== 'string' || !definition.body.length ||
         (definition.header !== undefined && (typeof definition.header !== 'string' || /[{}]/.test(definition.header))) ||
         (definition.footer !== undefined && (typeof definition.footer !== 'string' || /[{}]/.test(definition.footer))) ||
         !Array.isArray(definition.parameters) || definition.parameters.length > 8 ||
-        definition.parameters.some(field => !bodyFields.has(field) && !(template === templates.confirmation && field === 'patientName')) ||
+        definition.parameters.some(field => template === templates.summary ? !eventFields.summary.has(field) :
+          !bodyFields.has(field) && !eventFields[kind]?.has(field)) ||
         !Array.isArray(definition.buttons || []) || (definition.buttons || []).length > 3 ||
         (definition.buttons || []).some(action => action !== 'dashboard' && !Object.hasOwn(actions, action)) ||
         new Set(definition.buttons || []).size !== (definition.buttons || []).length) {
@@ -66,17 +77,16 @@ function whatsappConfig(env) {
     if ((buttons.some(action => action !== 'dashboard') || template === templates.summary || template === templates.join) && !hasDashboard) {
       throw new Error('An authenticated dashboard link is required');
     }
-    if (template === templates.summary && (definition.parameters.some(field => field !== 'dashboardUrl') ||
-        buttons.some(action => action !== 'dashboard'))) throw new Error('Invalid summary template details');
+    if (template === templates.summary && buttons.some(action => action !== 'dashboard')) throw new Error('Invalid summary template details');
     template.definition = definition;
   }
   const webhookReady = Boolean(validVobizAuthId(authId) && /^\d{1,30}$/.test(waba || '') &&
     /^\d{1,30}$/.test(phoneId || '') && webhookSecret && webhookSecret.length >= 24 && !/^YOUR_/.test(webhookSecret));
   if (enabled && (!key || (!dryRun && (!webhookReady || !validVobizAuthToken(token) ||
       !uuidPattern.test(channel || '') || !phonePattern.test(businessPhone || '') ||
-      origin === 'https://cityhealth.example')))) throw new Error('Incomplete WhatsApp configuration');
+      !linkOriginReady)))) throw new Error('Incomplete WhatsApp configuration');
   return { enabled, dryRun, key, authId, token, channel, waba, webhookSecret, webhookReady, businessPhone, phoneId, timeZone, retention,
-    dashboardUrl: origin + '/dashboard', templates, policy: 'whatsapp-appointment-v1' };
+    dashboardUrl: origin + '/dashboard', linkOriginReady, templates, policy: 'whatsapp-appointment-v1' };
 }
 
 module.exports = { whatsappConfig, events, phonePattern, uuidPattern, actions, validVobizAuthId, validVobizAuthToken };

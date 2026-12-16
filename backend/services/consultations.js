@@ -8,7 +8,7 @@ const grantMs = 120000;
 const earlyMs = 10 * 60000;
 const final = ['completed', 'cancelled', 'no_show'];
 const fingerprint = value => createHash('sha256').update(value).digest('hex');
-const currentRoom = `SELECT id, status, channel, patient_uid AS participantUid, doctor_uid AS doctorUid,
+const currentRoom = `SELECT id, reference, status, channel, patient_uid AS participantUid, doctor_uid AS doctorUid,
   agent_uid AS agentUid, avatar_uid AS avatarUid, opens_at AS opensAt,
   starts_at AS startsAt, ends_at AS endsAt
   FROM consultations WHERE appointment_id=? AND status<>'cancelled'`;
@@ -17,10 +17,14 @@ function createConsultations({ db, accounts, appointments, rtc, appId, avatarUid
   function prepare(appointment) {
     const id = randomBytes(16).toString('hex');
     const room = allocateIdentities(avatarUid);
+    const year = new Date(appointment.startsAt).getUTCFullYear();
+    let reference;
+    do { reference = 'CON-' + year + '-' + randomBytes(8).toString('hex').toUpperCase(); }
+    while (db.get('SELECT 1 FROM consultations WHERE reference=?', reference));
     db.run(`INSERT INTO consultations(id,appointment_id,channel,patient_uid,doctor_uid,agent_uid,avatar_uid,
-      opens_at,starts_at,ends_at,status) VALUES(?,?,?,?,?,?,?,?,?,?,'scheduled')`,
+      opens_at,starts_at,ends_at,reference,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,'scheduled')`,
     id, appointment.id, 'consultation-' + id, room.participantUid, room.doctorUid, room.agentUid, room.avatarUid,
-    appointment.startsAt - earlyMs, appointment.startsAt, appointment.endsAt);
+    appointment.startsAt - earlyMs, appointment.startsAt, appointment.endsAt, reference);
     const record = 'INSERT INTO consultation_participants(consultation_id,user_id,role,uid) VALUES(?,?,?,?)';
     db.run(record, id, appointment.patientId, 'patient', room.participantUid);
     db.run(record, id, appointment.doctorId, 'doctor', room.doctorUid);
@@ -66,7 +70,7 @@ function createConsultations({ db, accounts, appointments, rtc, appId, avatarUid
       const room = db.get(currentRoom, id);
       reconcile(room, appointment);
       return room ? {
-        status: room.status, opensAt: room.opensAt, endsAt: room.endsAt,
+        reference: room.reference, status: room.status, opensAt: room.opensAt, endsAt: room.endsAt,
         canJoin: Boolean(rtcConfigured) && ['ready', 'in_progress'].includes(room.status),
         rtcConfigured: Boolean(rtcConfigured),
       } : { status: appointment.status, canJoin: false };

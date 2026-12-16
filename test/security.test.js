@@ -11,7 +11,7 @@ const { canAccessAppointment } = require('../backend/services/rtc');
 const { createStore } = require('../backend/db/store');
 const { localClock } = require('../backend/services/booking-time');
 
-const origin = 'https://cityhealth.test';
+const origin = 'https://cityhealth-fixtures.com';
 const syntheticPassword = 'fixture password for test only';
 const transportCalls = [];
 const logs = [];

@@ -240,7 +240,7 @@ test('password recovery uses a verified mobile once and revokes all old sessions
 });
 
 test('synthetic verification is rejected in production and mobile flows default to off', async t => {
-  assert.throws(() => loadConfig({ NODE_ENV: 'production', ALLOWED_ORIGINS: 'https://example.test',
+  assert.throws(() => loadConfig({ NODE_ENV: 'production', ALLOWED_ORIGINS: 'https://cityhealth-fixtures.com',
     CITYHEALTH_MOBILE_VERIFICATION: 'synthetic' }), /Synthetic mobile verification requires/);
   assert.throws(() => loadConfig({ ALLOWED_ORIGINS: 'http://192.168.1.3', CITYHEALTH_MOBILE_VERIFICATION: 'synthetic',
     CITYHEALTH_WHATSAPP_DATA_KEY: 'a'.repeat(64) }), /Synthetic mobile verification requires/);

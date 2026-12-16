@@ -2,10 +2,13 @@
 
 require('dotenv').config();
 const { whatsappConfig, phonePattern, uuidPattern, validVobizAuthId, validVobizAuthToken } = require('../backend/config/whatsapp');
+const { isPublicHttpsOrigin } = require('../backend/config/public-origin');
 const { createVobiz, VobizError, templateAuditReport } = require('../backend/services/vobiz');
 
 async function main() {
-  const config = whatsappConfig({ ...process.env, CITYHEALTH_WHATSAPP_ENABLED: 'false' });
+  const canonicalOrigin = (process.env.ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).find(isPublicHttpsOrigin);
+  const config = whatsappConfig({ ...process.env, CITYHEALTH_WHATSAPP_ENABLED: 'false',
+    CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN: process.env.CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN || canonicalOrigin });
   const required = {
     VOBIZ_AUTH_ID: validVobizAuthId(config.authId),
     VOBIZ_AUTH_TOKEN: validVobizAuthToken(config.token),

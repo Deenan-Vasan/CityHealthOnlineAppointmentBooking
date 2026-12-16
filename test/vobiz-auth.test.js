@@ -10,7 +10,7 @@ const env = {
   CITYHEALTH_WHATSAPP_ENABLED: 'true',
   CITYHEALTH_WHATSAPP_DRY_RUN: 'false',
   CITYHEALTH_WHATSAPP_DATA_KEY: 'f'.repeat(64),
-  CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN: 'https://fixtures.example',
+  CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN: 'https://appointments.cityhealth-fixtures.com',
   VOBIZ_AUTH_TOKEN: 'mock-token',
   VOBIZ_WHATSAPP_CHANNEL_ID: channel,
   VOBIZ_WHATSAPP_WABA_ID: '1234',

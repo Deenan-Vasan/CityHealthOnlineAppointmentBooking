@@ -170,6 +170,24 @@ function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic)
     return appointment.status === 'scheduled' && appointment.endsAt > clock();
   }
 
+  function payloadContext(item, appointment) {
+    if (item.kind === 'rescheduled') {
+      const previous = db.get('SELECT starts_at FROM availability WHERE id=?', item.previous_slot_id);
+      return { previousStartsAt: previous?.starts_at };
+    }
+    if (item.kind === 'followup') {
+      const previous = db.get(`SELECT c.starts_at FROM consultations c JOIN appointments a ON a.id=c.appointment_id
+        WHERE a.id=? AND a.patient_id=? AND c.status='completed'`, appointment.followUpFor, item.patient_id);
+      return { previousConsultationStartsAt: previous?.starts_at };
+    }
+    if (item.kind === 'summary') {
+      const room = db.get("SELECT reference, starts_at FROM consultations WHERE id=? AND appointment_id=? AND status='completed'",
+        item.consultation_id, item.appointment_id);
+      return { consultationReference: room?.reference, consultationStartsAt: room?.starts_at };
+    }
+    return {};
+  }
+
   function startAttempt(item, row, actions) {
     const now = clock();
     const number = item.attempt_count + 1;
@@ -284,7 +302,7 @@ function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic)
   }
 
   const matchesDestination = (phone, expected) => Boolean(config.key && phonePattern.test(phone) && destination(phone) === expected);
-  return { setConsent, clearContact, channelVerified, verifiedDestination, matchesDestination, contact, destination, eligible, enqueueScheduledReminder, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent,
+  return { setConsent, clearContact, channelVerified, verifiedDestination, matchesDestination, contact, destination, eligible, enqueueScheduledReminder, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent, payloadContext,
     event, update, startAttempt, finishAttempt, accepted, receipt, button, maintenance };
 }
 

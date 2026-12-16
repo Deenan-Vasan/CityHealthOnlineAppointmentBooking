@@ -11,7 +11,7 @@ const waba = '123456789012';
 const phoneId = '123456789013';
 const secret = 'synthetic test webhook signing string';
 const auth = 'MA_SYNTHETIC';
-const origin = 'https://appointments.example';
+const origin = 'https://appointments.cityhealth-fixtures.com';
 const definition = { body: 'Booking {{1}} with {{2}} on {{3}} at {{4}}. Visit {{5}}.',
   parameters: ['bookingId', 'doctorName', 'appointmentDate', 'appointmentTime', 'dashboardUrl'],
   buttons: ['confirm', 'reschedule', 'cancel'] };

@@ -67,7 +67,7 @@ test('outbound agent runs before PSTN dialing with distinct bound RTC tokens and
   assert.equal(dial.body.to, '+12025550123');
   assert.equal(dial.body.region, 'AREA_CODE_AS');
   assert.match(dial.body.sip, /sip-trunk\.example:5061;transport=tls;/);
-  assert.equal(dial.body.webhook_url, 'https://agora-relay.example/voice-events');
+  assert.equal(dial.body.webhook_url, 'https://relay.cityhealth-fixtures.com/voice-events');
   assert.equal(dial.body.prompt, 'false');
   assert.equal(join.body.properties.channel, dial.body.channel);
   assert.equal(join.body.properties.remote_rtc_uids[0], dial.body.uid);

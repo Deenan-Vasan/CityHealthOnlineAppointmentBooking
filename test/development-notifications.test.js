@@ -17,7 +17,7 @@ const secret = 'Development notification fixture password';
 
 test('development recipients require isolated mock mode and cannot name fictional numbers', () => {
   assert.throws(() => loadConfig({ CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS: recipient }), /require synthetic/);
-  assert.throws(() => loadConfig({ NODE_ENV: 'production', ALLOWED_ORIGINS: 'https://example.test',
+  assert.throws(() => loadConfig({ NODE_ENV: 'production', ALLOWED_ORIGINS: 'https://cityhealth-fixtures.com',
     CITYHEALTH_MOBILE_VERIFICATION: 'synthetic', CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS: recipient }), /require synthetic/);
   assert.throws(() => loadConfig({ CITYHEALTH_MOBILE_VERIFICATION: 'synthetic',
     CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS: phone }), /real E.164/);

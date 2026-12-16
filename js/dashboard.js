@@ -231,6 +231,7 @@
       const last = history.at(-1);
       entries.push(['Latest update', last.action.replaceAll('_', ' ') + ' · ' + time.format(last.occurredAt)]);
     }
+    if (item.consultation?.reference) entries.push(['Consultation reference', item.consultation.reference]);
     facts.replaceChildren(...entries.flatMap(([key, value]) => [text('dt', key), text('dd', value)]));
   }
 
