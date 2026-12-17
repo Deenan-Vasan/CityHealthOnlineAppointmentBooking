@@ -7,8 +7,11 @@ const { createApp } = require('../backend/app');
 
 async function main() {
   const [action, bookingId, fingerprint, extra] = process.argv.slice(2);
-  if (extra || !['preview', 'release'].includes(action) || !/^CH-[A-F0-9]{18}$/.test(bookingId ?? '') ||
-      (action === 'release' ? !/^[a-f0-9]{64}$/.test(fingerprint ?? '') : fingerprint !== undefined)) {
+  const release = ['release', 'release-retry'].includes(action);
+  const retry = ['preview-retry', 'release-retry'].includes(action);
+  if (extra || !['preview', 'release', 'preview-retry', 'release-retry'].includes(action) ||
+      !/^CH-[A-F0-9]{18}$/.test(bookingId ?? '') ||
+      (release ? !/^[a-f0-9]{64}$/.test(fingerprint ?? '') : fingerprint !== undefined)) {
     throw new Error();
   }
   const config = loadConfig(process.env);
@@ -16,8 +19,8 @@ async function main() {
   const store = createStore({ filename: config.databasePath });
   try {
     const { whatsapp } = createApp({ config, store }).locals;
-    const result = action === 'preview' ? await whatsapp.reviewConfirmation(bookingId) :
-      await whatsapp.releaseConfirmation(bookingId, fingerprint);
+    const result = release ? await whatsapp.releaseConfirmation(bookingId, fingerprint, { retry }) :
+      await whatsapp.reviewConfirmation(bookingId, { retry });
     process.stdout.write(JSON.stringify(result, null, 2) + '\n');
   } finally {
     store.close();

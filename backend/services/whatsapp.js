@@ -170,21 +170,25 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     });
   }
 
-  function reviewedConfirmation(bookingId, registry) {
+  function reviewedConfirmation(bookingId, registry, retry) {
     if (!config.hold || !config.enabled || !/^CH-[A-F0-9]{18}$/.test(bookingId)) {
       throw new HttpError(409, 'Use a committed Booking ID with WhatsApp held for review.');
     }
     const appointment = appointments.find(bookingId);
     const item = db.get(`SELECT * FROM whatsapp_events WHERE appointment_id=? AND kind='confirmation'`, bookingId);
-    if (!appointment || item?.state !== 'queued' || item.attempt_count !== 0 ||
-        item.due_at > clock() || item.expires_at <= clock() || !repo.isCurrent(item, appointment)) {
-      throw new HttpError(409, 'No unattempted confirmation is available for that booking.');
+    if (!appointment || !item || item.due_at > clock() || item.expires_at <= clock() || !repo.isCurrent(item, appointment)) {
+      throw new HttpError(409, 'No current confirmation is available for that booking.');
+    }
+    const original = retry && repo.retryableConfirmation(item);
+    if (retry ? !original : item.state !== 'queued' || item.attempt_count !== 0) {
+      throw new HttpError(409, retry ? 'A single confirmed rejection with no acceptance evidence is required.' :
+        'No unattempted confirmation is available for that booking.');
     }
     const contact = repo.contact(item.patient_id);
     const target = permitsDemoWhatsApp ? repo.demoDestination(contact) : repo.verifiedDestination(item.patient_id);
     const eligible = permitsDemoWhatsApp ? target && contact.consent_at <= item.created_at :
       target && permitsLive?.(target.phone, true) && repo.eligible(contact, item);
-    if (!contact?.mobile_synthetic || !eligible) {
+    if (!contact?.mobile_synthetic || !eligible || (retry && item.destination_hash !== target.hash)) {
       throw new HttpError(409, 'The test destination lacks current authorization or consent.');
     }
     const template = config.templates.confirmation;
@@ -196,22 +200,23 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     const review = { bookingId, recipient: target.masked, verified: repo.channelVerified(contact), consent: true,
       ...(permitsDemoWhatsApp && { authorizedTestDestination: true }),
       template: template.name, language: template.language, header: definition.header, message, footer: definition.footer,
-      automaticDelivery: false };
+      automaticDelivery: false, ...(retry && { retry: true, priorAttemptCount: item.attempt_count, state: item.state }) };
     const scope = [config.authId, config.channel, config.waba, item.id, target.hash, target.verifiedAt, contact.consent_at, review];
+    if (original) scope.push(original.started_at, original.completed_at, original.result);
     const fingerprint = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
     return { item, contact, payload, review: { ...review, fingerprint } };
   }
 
-  async function reviewConfirmation(bookingId) {
+  async function reviewConfirmation(bookingId, { retry = false } = {}) {
     if (!config.hold || !config.enabled) throw new HttpError(409, 'WhatsApp hold is unavailable.');
-    return reviewedConfirmation(bookingId, await vobiz.list()).review;
+    return reviewedConfirmation(bookingId, await vobiz.list(), retry).review;
   }
 
-  async function releaseConfirmation(bookingId, fingerprint) {
+  async function releaseConfirmation(bookingId, fingerprint, { retry = false } = {}) {
     if (!config.hold || !config.enabled) throw new HttpError(409, 'WhatsApp hold is unavailable.');
     const registry = await vobiz.list();
     const attempt = db.transaction(() => {
-      const { item, contact, payload, review } = reviewedConfirmation(bookingId, registry);
+      const { item, contact, payload, review } = reviewedConfirmation(bookingId, registry, retry);
       if (fingerprint !== review.fingerprint) throw new HttpError(409, 'The booking or destination changed. Review it again.');
       return { ...repo.startAttempt(item, contact, []), expires: item.expires_at, payload };
     });
@@ -231,13 +236,21 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
       db.transaction(() => repo.accepted(attempt, response));
     } catch (error) {
       const code = error instanceof VobizError ? error.status : 0;
+      const diagnostics = error instanceof VobizError ? error.diagnostics : {};
+      logger.warn('CityHealth WhatsApp send failed', {
+        httpStatus: code || null, providerCode: diagnostics.code ?? null, providerSubcode: diagnostics.subcode ?? null,
+        providerMessage: diagnostics.message ?? 'Provider response could not be confirmed.', requestId: diagnostics.requestId ?? null,
+        template: attempt.payload.name, language: attempt.payload.language.code,
+        parameterCount: attempt.payload.components.find(component => component.type === 'body')?.parameters.length ?? 0,
+        recipient: '•••• ' + attempt.to.slice(-4), eventId: attempt.id, attemptCount: attempt.number,
+      });
       db.transaction(() => {
-        if (code === 429) {
+        if (code === 429 && !diagnostics.acceptanceEvidence) {
           providerPause = retryTime(error.retryAfter, attempt.number);
           const retry = mayRetry && attempt.number < 4 && providerPause < attempt.expires;
           repo.finishAttempt(attempt, retry ? 'queued' : 'failed', 'rate_limited', retry ? providerPause : null);
         } else {
-          const unknown = code === 0 || code >= 500 || code === 408;
+          const unknown = diagnostics.acceptanceEvidence || ![400, 401, 403, 404, 405, 413, 415, 422].includes(code);
           repo.finishAttempt(attempt, unknown ? 'unknown' : 'failed',
             unknown ? 'outcome_unknown' : 'provider_rejected');
         }

@@ -1,14 +1,71 @@
 'use strict';
 
-const { actions, phonePattern, validVobizAuthId, validVobizAuthToken } = require('../config/whatsapp');
+const { actions, phonePattern, uuidPattern, validVobizAuthId, validVobizAuthToken } = require('../config/whatsapp');
 const base = 'https://api.vobiz.ai/api/v1/Account/';
 
 class VobizError extends Error {
-  constructor(status, retryAfter) {
+  constructor(status, retryAfter, diagnostics = {}) {
     super('Vobiz request failed.');
     this.status = status;
     this.retryAfter = retryAfter;
+    this.diagnostics = diagnostics;
   }
+}
+
+const rejectionMessages = new Map([
+  ['131026', 'Meta could not deliver to the recipient.'],
+  ['131042', 'Meta reported an account billing issue.'],
+  ['131047', 'Meta reported a closed conversation window.'],
+  ['132000', 'Meta reported a template parameter count mismatch.'],
+  ['132001', 'Meta could not find the template in the requested language.'],
+  ['132012', 'Meta reported a template parameter format mismatch.'],
+  ['133010', 'Meta reported an unregistered sending number.'],
+]);
+const diagnosticCode = value => /^\d{1,8}$/.test(String(value)) ? String(value) : null;
+
+async function errorDiagnostics(response, config) {
+  let payload;
+  try {
+    const reader = response.body?.getReader();
+    if (reader) {
+      const decoder = new TextDecoder();
+      let bytes = 0;
+      let body = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) { payload = JSON.parse(body + decoder.decode()); break; }
+        bytes += value.byteLength;
+        if (bytes > 16384) { void reader.cancel().catch(() => {}); break; }
+        body += decoder.decode(value, { stream: true });
+      }
+    }
+  } catch { /* HTTP status and safe headers remain available for non-JSON errors. */ }
+  const detail = typeof payload?.error === 'string' ? payload.error : payload?.error?.message || payload?.message;
+  const metaFailure = typeof detail === 'string' && /^meta send failed\b/i.test(detail);
+  let nested;
+  if (metaFailure && detail.includes('{')) {
+    try { nested = JSON.parse(detail.slice(detail.indexOf('{')))?.error; } catch { /* The prefix still identifies Meta. */ }
+  }
+  const code = [payload?.meta_error_code, nested?.code, payload?.error?.code, payload?.code,
+    metaFailure ? detail.match(/\(#(\d{1,8})\)/)?.[1] : null].map(diagnosticCode).find(Boolean) ?? null;
+  const subcode = [nested?.error_subcode, payload?.error?.error_subcode, payload?.meta_error_subcode, payload?.error_subcode]
+    .map(diagnosticCode).find(Boolean) ?? null;
+  const requestId = [response.headers.get('x-request-id'), response.headers.get('x-correlation-id'), payload?.request_id, payload?.correlation_id]
+    .find(value => typeof value === 'string' && (uuidPattern.test(value) || /^req_[a-f0-9]{16,32}$/i.test(value)) &&
+      ![config.authId, config.token, config.webhookSecret, config.channel].includes(value)) ?? null;
+  // Use fixed descriptions. Provider text may interpolate recipient details and credentials.
+  const recognizedDetail = typeof detail === 'string' && [
+    [/^(?:whatsapp )?channel not found\b/i, 'Vobiz could not find the channel.'],
+    [/^open conversation required\b/i, 'Vobiz requires an open conversation for this message type.'],
+    [/^missing (?:required )?field\b/i, 'Vobiz reported a missing required field.'],
+  ].find(([pattern]) => pattern.test(detail))?.[1];
+  const message = rejectionMessages.get(code) ?? (metaFailure ? 'Meta rejected the message.' :
+    response.status === 401 ? 'Vobiz rejected the credentials.' :
+    response.status === 403 ? 'Vobiz denied access to the resource.' :
+    recognizedDetail || (response.status === 400 ? 'Vobiz rejected the request as invalid.' : 'Vobiz rejected the request.'));
+  const acceptanceEvidence = Boolean(payload?.meta_message_id || payload?.provider_message_id ||
+    ['accepted', 'pending', 'queued', 'sent', 'delivered', 'read'].includes(payload?.status));
+  return { code, subcode, requestId, message, ...(acceptanceEvidence && { acceptanceEvidence }) };
 }
 
 function createVobiz(config, transport = fetch) {
@@ -22,7 +79,7 @@ function createVobiz(config, transport = fetch) {
           ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
       });
-      if (!res.ok) throw new VobizError(res.status, res.headers.get('Retry-After'));
+      if (!res.ok) throw new VobizError(res.status, res.headers.get('Retry-After'), await errorDiagnostics(res, config));
       return res.status === 204 ? null : await res.json();
     } catch (error) {
       if (error instanceof VobizError) throw error;
@@ -40,7 +97,7 @@ function createVobiz(config, transport = fetch) {
   function send(to, template) {
     if (!phonePattern.test(to) || template.category !== 'utility') throw new VobizError(400);
     return request('/Message/', 'POST', {
-      channel_id: config.channel, waba_id: config.waba, to, type: 'template', template,
+      channel_id: config.channel, to, type: 'template', template,
     });
   }
   return { list, sync, send };

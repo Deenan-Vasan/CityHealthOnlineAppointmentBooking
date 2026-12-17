@@ -219,6 +219,16 @@ function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic)
     if (dueAt !== null) db.run('UPDATE whatsapp_events SET due_at=? WHERE id=?', dueAt, attempt.id);
   }
 
+  function retryableConfirmation(item) {
+    if (item.kind !== 'confirmation' || item.state !== 'failed' || item.reason !== 'provider_rejected' ||
+        item.attempt_count !== 1 || item.provider_id || item.meta_id || !item.destination_hash) return null;
+    const original = db.get(`SELECT * FROM whatsapp_attempts WHERE event_id=? AND number=1
+      AND completed_at IS NOT NULL AND result='provider_rejected'`, item.id);
+    if (!original || db.get('SELECT 1 FROM whatsapp_delivery_history WHERE event_id=?', item.id) ||
+        db.get('SELECT 1 FROM whatsapp_receipts WHERE destination_hash=? AND received_at>=?', item.destination_hash, original.started_at)) return null;
+    return original;
+  }
+
   function receipt(metaId, state, recipient, time) {
     if (typeof metaId !== 'string' || !providerId.test(metaId) || !statuses.has(state) || !recipient || !time) return;
     db.run(`INSERT INTO whatsapp_receipts VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`, metaId, state, recipient, time, clock());
@@ -320,7 +330,7 @@ function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic)
 
   const matchesDestination = (phone, expected) => Boolean(config.key && phonePattern.test(phone) && destination(phone) === expected);
   return { setConsent, clearContact, channelVerified, verifiedDestination, demoDestination, matchesDestination, contact, destination, eligible, enqueueScheduledReminder, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent, payloadContext,
-    event, update, startAttempt, finishAttempt, accepted, receipt, button, maintenance };
+    event, update, startAttempt, finishAttempt, retryableConfirmation, accepted, receipt, button, maintenance };
 }
 
 module.exports = { whatsappRepository, providerId };

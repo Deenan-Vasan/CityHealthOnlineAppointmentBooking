@@ -228,3 +228,72 @@ test('isolated demo registers without OTP and keeps destination authorization se
   await f.request('/auth/login', null, { username:reserved, password }, 401);
   await f.request('/auth/login', null, { username:reserved, password:newPassword });
 });
+
+test('held retry preserves the rejection, requires a retry-specific approval and bars uncertain outcomes', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cityhealth-whatsapp-retry-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const outbox = path.join(directory,'codes');
+  fs.mkdirSync(outbox,{mode:0o700});
+  const filename = path.join(directory,'synthetic-mobile.sqlite');
+  const recipient = '+12025550255';
+  const logs = [];
+  const f = await fixture(t,{filename,env:{CITYHEALTH_DATABASE_PATH:filename,CITYHEALTH_MOBILE_VERIFICATION:'demo',
+    CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX:outbox,CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS:recipient,
+    CITYHEALTH_DEV_WHATSAPP_HOLD:'true',CITYHEALTH_SCRIBE_ENABLED:'false'},
+    logger:{error(){},warn(message,fields){logs.push({message,fields});}},
+    extraTemplates:{cityhealth_appointment_confirmation:{body:'Booking {{1}}.',parameters:['bookingId']}},
+    send:(_body,n)=> n===1 ? Response.json({error:{code:132000,error_subcode:42,message:'private '+recipient}},{status:400}) :
+      n===2 ? Response.json({id:'vobiz-retry',meta_message_id:'wamid.retry',status:'pending'},{status:201}) :
+      n===3 ? Response.json({error:'ambiguous'},{status:503}) : Response.json({error:'invalid'},{status:400}),
+  });
+  const policy = await f.request('/auth/mobile',null);
+  const password = 'Synthetic held retry password';
+  await f.request('/auth/register',null,{name:'Synthetic Patient',mobile:recipient,password,
+    confirmPassword:password,terms:true,termsVersion:policy.termsVersion},201);
+  const cookie = await f.request('/auth/login',null,{username:recipient,password});
+  await f.request('/patients/me/contact/consent',cookie,{channel:'whatsapp',optedIn:true,policy:policy.whatsappPolicy});
+  async function book(offset) {
+    const at = f.appointment.startsAt + offset;
+    f.store.appointments.addSlots(null,f.actors.doctor,[at]);
+    const [slot] = f.store.appointments.available(f.actors.doctor,at,at+1);
+    return (await f.request('/appointments',cookie,{slotId:slot.id},201)).appointment.id;
+  }
+  const booking = await book(1800000);
+  const first = await f.wa.reviewConfirmation(booking);
+  await assert.rejects(f.wa.reviewConfirmation(booking,{retry:true}));
+  assert.equal((await f.wa.releaseConfirmation(booking,first.fingerprint)).state,'failed');
+  const event = f.eventFor(booking,'confirmation');
+  assert.equal(event.attempt_count,1);
+  assert.deepEqual(logs[0].fields,{httpStatus:400,providerCode:'132000',providerSubcode:'42',
+    providerMessage:'Meta reported a template parameter count mismatch.',requestId:null,
+    template:'cityhealth_appointment_confirmation',language:'en_US',parameterCount:1,recipient:'•••• 0255',
+    eventId:event.id,attemptCount:1});
+  assert.doesNotMatch(JSON.stringify(logs),/private|12025550255/);
+  const retry = await f.wa.reviewConfirmation(booking,{retry:true});
+  assert.equal(retry.message,first.message);
+  assert.equal(retry.priorAttemptCount,1);
+  await assert.rejects(f.wa.releaseConfirmation(booking,first.fingerprint,{retry:true}));
+  await assert.rejects(f.wa.releaseConfirmation(booking,retry.fingerprint));
+  const results = await Promise.allSettled([
+    f.wa.releaseConfirmation(booking,retry.fingerprint,{retry:true}),
+    f.wa.releaseConfirmation(booking,retry.fingerprint,{retry:true}),
+  ]);
+  assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
+  assert.equal(f.sends.length,2);
+  assert.deepEqual(f.store.db.all('SELECT number,result FROM whatsapp_attempts WHERE event_id=? ORDER BY number',event.id)
+    .map(row=>[row.number,row.result]),[[1,'provider_rejected'],[2,'accepted']]);
+  assert.equal(f.eventFor(booking,'confirmation').state,'accepted');
+  await assert.rejects(f.wa.reviewConfirmation(booking,{retry:true}));
+  const uncertain = await book(3600000);
+  const review = await f.wa.reviewConfirmation(uncertain);
+  assert.equal((await f.wa.releaseConfirmation(uncertain,review.fingerprint)).state,'unknown');
+  await assert.rejects(f.wa.reviewConfirmation(uncertain,{retry:true}));
+  const withReceipt = await book(5400000);
+  const pending = await f.wa.reviewConfirmation(withReceipt);
+  assert.equal((await f.wa.releaseConfirmation(withReceipt,pending.fingerprint)).state,'failed');
+  const possibleRetry = await f.wa.reviewConfirmation(withReceipt,{retry:true});
+  assert.equal(await f.webhook({status:{id:'wamid.unlinked',recipient_id:recipient.slice(1),status:'sent'}}),200);
+  await assert.rejects(f.wa.releaseConfirmation(withReceipt,possibleRetry.fingerprint,{retry:true}));
+  await f.wa.tick();
+  assert.equal(f.sends.length,4);
+});

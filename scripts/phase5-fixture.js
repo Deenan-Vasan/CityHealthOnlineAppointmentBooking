@@ -82,7 +82,7 @@ async function makeFixture(options = {}) {
     return Response.json({ model: 'synthetic-model', choices: [{ finish_reason: 'stop',
       message: { content: JSON.stringify(generated) } }] });
   };
-  const args = { config, store, clock, sttAdapter, clinicalTransport, logger, whatsappTransport: options.whatsappTransport,
+  const args = { config, store, clock, sttAdapter, clinicalTransport, logger: options.logger ?? logger, whatsappTransport: options.whatsappTransport,
     outboundTransport: options.outboundTransport };
   const app = createApp(args);
   const server = app.listen(0, '127.0.0.1');

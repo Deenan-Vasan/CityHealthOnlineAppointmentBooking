@@ -33,7 +33,7 @@ async function fixture(t, options = {}) {
   const sends = [];
   const calls = [];
   const test = await makeFixture({ admin: options.admin, filename: options.filename, starts: options.starts, leadMs: options.leadMs,
-    outboundTransport: options.outboundTransport, env: {
+    outboundTransport: options.outboundTransport, logger: options.logger, env: {
     CITYHEALTH_WHATSAPP_ENABLED: options.disabled ? 'false' : 'true',
     CITYHEALTH_WHATSAPP_DRY_RUN: options.liveMock ? 'false' : 'true',
     CITYHEALTH_WHATSAPP_DATA_KEY: 'd'.repeat(64), CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN: origin,

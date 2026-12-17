@@ -85,3 +85,43 @@ test('template audit reports the actual approved language while preserving langu
   assert.equal(templateAuditReport(config, [entry])[0].compatibility, 'matches_reviewed_definition');
   assert.equal(templateAuditReport(config, [entry])[0].eligible, true);
 });
+
+test('SA_ confirmation posts six positional parameters and keeps only safe rejection diagnostics', async () => {
+  const { makeTemplate } = require('../backend/services/vobiz');
+  const config = whatsappConfig({ ...env, VOBIZ_AUTH_ID: 'SA_Fixture123' });
+  const to = '+12025550255';
+  const definition = { header:'Appointment Confirmed', footer:'CityHealth', body:'{{1}} {{2}} {{3}} {{4}} {{5}} {{6}}',
+    parameters:['patientName','bookingId','doctorName','appointmentDate','appointmentTime','consultationType'] };
+  const appointment = { patientName:'Synthetic Patient', id:'CH-000000000000000000', doctorName:'Synthetic Doctor',
+    startsAt:Date.parse('2026-12-17T09:30:00Z') };
+  const payload = makeTemplate(config, {name:'cityhealth_appointment_confirmation',language:'en'}, definition, appointment, {});
+  const requestId = '5319a360-0878-4537-9f7d-122227086ee2';
+  let calls = 0;
+  const client = createVobiz(config, async (url, init) => {
+    calls++;
+    assert.equal(url, 'https://api.vobiz.ai/api/v1/Account/SA_Fixture123/WhatsApp/Message/');
+    assert.deepEqual(init.headers, { 'X-Auth-ID':config.authId, 'X-Auth-Token':config.token,
+      Accept:'application/json', 'Content-Type':'application/json' });
+    assert.equal(init.method,'POST');
+    assert.deepEqual(JSON.parse(init.body), { channel_id:channel, to, type:'template', template:{
+      name:'cityhealth_appointment_confirmation', language:{code:'en'}, category:'utility',
+      components:[{type:'body',parameters:['Synthetic Patient',appointment.id,'Synthetic Doctor','17 Dec 2026',
+        '15:00 GMT+5:30','Online consultation'].map(text=>({type:'text',text}))}],
+    } });
+    if (calls === 1) return Response.json({error:'meta send failed: '+JSON.stringify({
+      error:{code:132012,error_subcode:2388042,message:'private '+to+' '+config.token}
+    })},{status:400,headers:{'x-request-id':requestId}});
+    return Response.json({id:'provider-accepted',meta_message_id:'wamid.accepted',status:'pending'},{status:201});
+  });
+  await assert.rejects(client.send(to,payload), error => {
+    assert.equal(error.status,400);
+    assert.deepEqual(error.diagnostics,{code:'132012',subcode:'2388042',requestId,
+      message:'Meta reported a template parameter format mismatch.'});
+    assert.ok(!JSON.stringify(error).includes(to) && !JSON.stringify(error).includes(config.token));
+    return true;
+  });
+  assert.equal((await client.send(to,payload)).id,'provider-accepted');
+  assert.equal(calls,2);
+  await assert.rejects(async()=>client.send(to.slice(1),payload), {status:400});
+  assert.equal(calls,2);
+});
