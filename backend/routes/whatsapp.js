@@ -3,7 +3,7 @@
 const { Router } = require('express');
 const { HttpError, asyncRoute, rateLimit, requireRole, validateBody } = require('../middleware/security');
 
-function whatsappRoutes(whatsapp, config) {
+function whatsappRoutes(whatsapp, config, demo) {
   const router = Router();
   const patient = requireRole('patient');
   const admin = requireRole('administrator');
@@ -23,6 +23,7 @@ function whatsappRoutes(whatsapp, config) {
     if (optedIn === false && number === undefined && policy === undefined) {
       return res.json(whatsapp.repo.withdraw(id(req)));
     }
+    if (demo) throw new HttpError(404, 'Set your demo notification preferences in the patient dashboard.');
     if (optedIn !== true) throw new HttpError(400, 'Explicit WhatsApp consent is required.');
     ensureEnabled();
     res.json(whatsapp.repo.optIn(id(req), number, policy));

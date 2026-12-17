@@ -19,7 +19,7 @@ window.CityHealthAuth = (() => {
     }
     const response = await fetch('/api' + path, options);
     if (!response.ok) {
-      if (response.status === 401 && path !== '/auth/login') showAccount(null);
+      if (response.status === 401 && !['/auth/login', '/auth/password'].includes(path)) showAccount(null);
       const error = new Error('CityHealth request failed.');
       error.status = response.status;
       const payload = await response.json().catch(() => null);

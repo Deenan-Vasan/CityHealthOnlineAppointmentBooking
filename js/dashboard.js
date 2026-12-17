@@ -319,8 +319,8 @@
       window.CityHealthMobile?.show(!doctorView);
       const contact = !doctorView && await window.CityHealthMobile?.refresh();
       if (user?.id !== signedIn.id) return;
-      window.CityHealthWhatsApp?.show(!doctorView && !contact?.registeredMobile);
-      window.CityHealthReminder?.show(!doctorView && !contact?.registeredMobile);
+      window.CityHealthWhatsApp?.show(!doctorView && Boolean(contact && !contact.demo && !contact.registeredMobile));
+      window.CityHealthReminder?.show(!doctorView && Boolean(contact && !contact.demo && !contact.registeredMobile));
       window.CityHealthSchedule?.show(!doctorView);
       byId('dashboardRole').textContent = doctorView ? 'Doctor dashboard' : 'Patient dashboard';
       byId('dashboardTitle').textContent = 'Welcome, ' + user.displayName;

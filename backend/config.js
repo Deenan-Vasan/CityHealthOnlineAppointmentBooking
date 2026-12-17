@@ -92,13 +92,18 @@ function loadConfig(env) {
     env.CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN || canonicalOrigin }, agora, whatsapp);
   const mobile = mobileConfig(env, { host, origins, production, key: whatsapp.key });
   const reminders = reminderConfig(env);
-  if (whatsapp.hold && (mobile.mode !== 'synthetic' || !whatsapp.dryRun || outboundVoice.enabled ||
+  const demo = mobile.mode === 'demo';
+  if (whatsapp.hold && (mobile.mode === 'off' || !whatsapp.dryRun || outboundVoice.enabled ||
       reminders.enabled || env.CITYHEALTH_SCRIBE_ENABLED === 'true')) {
-    throw new Error('WhatsApp hold requires isolated mock verification, dry run and disabled secondary integrations');
+    throw new Error('WhatsApp hold requires isolated mobile testing, dry run and disabled secondary integrations');
+  }
+  if (demo && ((whatsapp.enabled && !whatsapp.hold) || outboundVoice.enabled ||
+      reminders.enabled || env.CITYHEALTH_SCRIBE_ENABLED === 'true')) {
+    throw new Error('Demo mobile registration requires held WhatsApp delivery and disabled secondary integrations');
   }
   const liveNotifications = (whatsapp.enabled && !whatsapp.dryRun) || (outboundVoice.enabled && !outboundVoice.dryRun);
-  if (production && liveNotifications && env.CITYHEALTH_LIVE_NOTIFICATIONS_AUTHORIZED !== 'true') {
-    throw new Error('Live healthcare notifications require explicit deployment authorization');
+  if (production && liveNotifications) {
+    throw new Error('Production live delivery requires a mobile ownership verification and privacy workflow');
   }
   if (production && [env.CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN, env.CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN]
     .some(value => value && (!isPublicHttpsOrigin(value) || !origins.includes(value)))) {

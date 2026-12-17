@@ -24,6 +24,7 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
   const crypto = contactCrypto(config.key);
   const contact = id => contacts.contact(id);
   let outbound;
+  const demo = config.mode === 'demo';
   const available = config.mode === 'synthetic' && Boolean(adapter);
   const mobileRow = digest => db.get('SELECT * FROM whatsapp_contacts WHERE mobile_hash=?', digest);
   const mask = phone => '•••• ' + phone.slice(-4);
@@ -33,12 +34,12 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
     if (legacy) return legacy;
     const phone = normalizeMobile(identifier);
     const row = config.key && phone && mobileRow(contacts.destination(phone));
-    return row && (!row.mobile_synthetic || available) ? accounts.byId(row.patient_id) : null;
+    return row && (!row.mobile_synthetic || available || demo) ? accounts.byId(row.patient_id) : null;
   }
 
   function destination(patient) {
     const row = contact(patient);
-    if (!config.key || !row?.mobile_hash || (row.mobile_synthetic && !available)) return null;
+    if (!config.key || !row?.mobile_hash || (row.mobile_synthetic && !available && !demo)) return null;
     const phone = crypto.open('mobile:' + patient, row.mobile_sealed);
     return { phone, hash: row.mobile_hash, masked: mask(phone), verifiedAt: row.mobile_verified_at, synthetic: !!row.mobile_synthetic };
   }
@@ -137,11 +138,14 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
     }
   }
 
-  function setMobile(patient, phone) {
+  function setMobile(patient, phone, verifiedAt) {
     const digest = contacts.destination(phone);
-    if (mobileRow(digest)) throw invalidCode();
+    if (mobileRow(digest)) {
+      if (demo) throw new HttpError(409, 'This mobile number cannot be registered.');
+      throw invalidCode();
+    }
     const previous = contact(patient);
-    if (previous && (previous.mobile_hash || (previous.phone_hash && previous.phone_hash !== digest))) {
+    if (previous && (previous.mobile_hash || (previous.phone_hash && (demo || previous.phone_hash !== digest)))) {
       contacts.clearContact(patient);
     }
     outbound.setConsent(patient, null, null, false);
@@ -150,7 +154,48 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
       VALUES(?,'withdrawn',?,?,?,?,?,?,1) ON CONFLICT(patient_id) DO UPDATE SET mobile_sealed=excluded.mobile_sealed,
       mobile_hash=excluded.mobile_hash,mobile_verified_at=excluded.mobile_verified_at,mobile_synthetic=1,
       phone_sealed=CASE WHEN phone_hash=excluded.mobile_hash THEN NULL ELSE phone_sealed END,updated_at=excluded.updated_at`,
-    patient, whatsappPolicy, now, now, crypto.seal('mobile:' + patient, phone), digest, now);
+    patient, whatsappPolicy, now, now, crypto.seal('mobile:' + patient, phone), digest, verifiedAt);
+  }
+
+  function demoMobile(phone) {
+    if (!demo) throw new HttpError(404, 'Demo registration is disabled.');
+    if (!syntheticPhone.test(phone) && !config.recipients.has(phone)) {
+      throw new HttpError(400, 'Use a reserved or authorized development test number.');
+    }
+  }
+
+  async function registerDemo({ name, phone, password }, provisionPassword) {
+    demoMobile(phone);
+    const hashed = await provisionPassword(password);
+    accounts.create({ username: 'mobile:' + randomBytes(16).toString('hex'), displayName: name,
+      password: hashed, role: 'patient' }, null, user => {
+      setMobile(user.id, phone, null);
+      db.run('UPDATE patients SET account_terms_version=?,account_terms_at=? WHERE user_id=?',
+        termsVersion, clock(), user.id);
+      accounts.audit(user.id, 'patient_demo_mobile_registered', user.id);
+    });
+  }
+
+  function changeDemoMobile(phone, session) {
+    demoMobile(phone);
+    db.transaction(() => {
+      const { id, version } = session.user;
+      const current = accounts.byId(id);
+      if (!current?.active || current.version !== version || session.revoked) {
+        throw new HttpError(409, 'Sign in again to change your mobile number.');
+      }
+      setMobile(id, phone, null);
+      db.run('UPDATE users SET auth_version=auth_version+1 WHERE id=?', id);
+      accounts.audit(id, 'patient_demo_mobile_changed', id);
+    });
+  }
+
+  function invalidateDemoChallenges() {
+    if (!demo) return;
+    db.transaction(() => {
+      db.run('UPDATE whatsapp_contacts SET challenge_hash=NULL,challenge_until=NULL WHERE challenge_hash IS NOT NULL OR challenge_until IS NOT NULL');
+      db.run('UPDATE mobile_verification_challenges SET code_hash=NULL,details_sealed=NULL WHERE code_hash IS NOT NULL OR details_sealed IS NOT NULL');
+    });
   }
 
   function finishRegistration(id, code) {
@@ -158,7 +203,7 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
     accounts.create({ username: 'mobile:' + randomBytes(16).toString('hex'), displayName: details.name,
       password: details.password, role: 'patient' }, null, user => {
       ensureCurrent(row);
-      setMobile(user.id, details.phone);
+      setMobile(user.id, details.phone, clock());
       db.run('UPDATE patients SET gender=?,account_terms_version=?,account_terms_at=? WHERE user_id=?',
         details.gender ?? null, termsVersion, clock(), user.id);
       if (details.termsVersion !== termsVersion ||
@@ -176,7 +221,7 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
     const { row, details } = verify('contact', id, code, session);
     db.transaction(() => {
       ensureCurrent(row);
-      setMobile(row.patient_id, details.phone);
+      setMobile(row.patient_id, details.phone, clock());
       db.run('UPDATE users SET auth_version=auth_version+1 WHERE id=?', row.patient_id);
       accounts.audit(row.patient_id, 'patient_mobile_verified', row.patient_id);
       consume(id);
@@ -198,10 +243,17 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
     const row = contact(patient);
     const voice = outbound.notificationStatus(patient);
     const target = destination(patient);
-    const mobileVerified = Boolean(target);
+    const mobileVerified = Boolean(target?.verifiedAt && (!demo || !target.synthetic));
     const registeredMobile = Boolean(row?.mobile_hash);
     const whatsappConsent = Boolean(row?.phone_hash && row.state !== 'withdrawn' && row.policy === whatsappPolicy);
     const whatsappVerified = whatsappConsent && contacts.channelVerified(row);
+    if (demo) {
+      const authorizedTestDestination = Boolean(target?.synthetic && config.permitsDemoWhatsApp(target.phone));
+      const heldWhatsAppAuthorized = Boolean(contacts.demoDestination(row));
+      return { demo, registeredMobile, mobileVerified, mockMobileVerification: false, whatsappConsent, whatsappVerified,
+        authorizedTestDestination, heldWhatsAppAuthorized, voiceConsent: voice.optedIn,
+        voiceVerified: mobileVerified || whatsappVerified, setupIncomplete: false };
+    }
     return { registeredMobile, mobileVerified, mockMobileVerification: Boolean(target?.synthetic), whatsappConsent, whatsappVerified,
       voiceConsent: voice.optedIn, voiceVerified: Boolean(voice.verifiedNumber),
       setupIncomplete: !mobileVerified || (whatsappConsent && !whatsappVerified) ||
@@ -213,14 +265,15 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
     const voice = outbound.profile(patient);
     return { ...readiness(patient), name: accounts.patient(patient).name, maskedMobile: destination(patient)?.masked ?? null,
       canVerifyMobile: available, whatsappPolicy, voicePolicy: voice.policy, voiceLanguages: voice.languages,
-      voiceLanguage: voice.language, whatsappCanVerify: whatsApp.enabled && whatsApp.canVerify, whatsappHistory: whatsApp.messages,
+      voiceLanguage: voice.language, whatsappCanVerify: !demo && whatsApp.enabled && whatsApp.canVerify, whatsappHistory: whatsApp.messages,
       whatsappReplies: whatsApp.replies, voiceHistory: voice.calls };
   }
 
   function consent(patient, { channel, optedIn, policy, language }) {
     db.transaction(() => {
       const target = destination(patient);
-      if (optedIn && !target) throw new HttpError(409, 'Verify your account mobile before granting consent.');
+      if (optedIn && !target) throw new HttpError(409, demo ? 'Register a mobile number before granting consent.' :
+        'Verify your account mobile before granting consent.');
       if (channel === 'whatsapp') {
         if (optedIn) contacts.setConsent(patient, target.phone, policy);
         else contacts.clearContact(patient);
@@ -236,7 +289,8 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
   }
 
   return { start, finishRegistration, finishContact, finishRecovery, destination, profile, consent, readiness, purge, resolveLogin,
-    available, policies: () => ({ termsVersion, whatsappPolicy, voicePolicy: outbound.policy }), setOutbound: service => { outbound = service; } };
+    demo, registerDemo, changeDemoMobile, invalidateDemoChallenges, available,
+    policies: () => ({ termsVersion, whatsappPolicy, voicePolicy: outbound.policy }), setOutbound: service => { outbound = service; } };
 }
 
 module.exports = { createMobile, normalizeMobile, termsVersion };

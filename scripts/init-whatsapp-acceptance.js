@@ -30,7 +30,7 @@ function main() {
     Object.assign(settings, {
       NODE_ENV: 'development', HOST: '127.0.0.1', PORT: '3002', ALLOWED_ORIGINS: 'http://127.0.0.1:3002',
       CITYHEALTH_DATABASE_PATH: path.join(directory, 'synthetic-mobile.sqlite'),
-      CITYHEALTH_MOBILE_VERIFICATION: 'synthetic', CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX: outbox,
+      CITYHEALTH_MOBILE_VERIFICATION: 'demo', CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX: outbox,
       CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS: '', CITYHEALTH_WHATSAPP_DATA_KEY: randomBytes(32).toString('hex'),
       VOBIZ_WHATSAPP_WEBHOOK_SECRET: randomBytes(32).toString('hex'),
       CITYHEALTH_WHATSAPP_ENABLED: 'true', CITYHEALTH_WHATSAPP_DRY_RUN: 'true', CITYHEALTH_DEV_WHATSAPP_HOLD: 'true',

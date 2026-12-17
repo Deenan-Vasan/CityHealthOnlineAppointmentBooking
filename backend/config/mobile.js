@@ -9,16 +9,17 @@ const loopback = new Set(['127.0.0.1', '[::1]', '::1', 'localhost']);
 
 function mobileConfig(env, { host, origins, production, key }) {
   const mode = env.CITYHEALTH_MOBILE_VERIFICATION || 'off';
-  if (!['off', 'synthetic'].includes(mode)) throw new Error('Unknown mobile verification mode');
+  if (!['off', 'synthetic', 'demo'].includes(mode)) throw new Error('Unknown mobile verification mode');
   const entries = (env.CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS || '').split(',').map(value => value.trim()).filter(Boolean);
-  if (entries.length && (mode !== 'synthetic' || production)) {
-    throw new Error('Development notification recipients require synthetic mobile verification');
+  if (entries.length && (mode === 'off' || production)) {
+    throw new Error('Development notification recipients require synthetic or demo mobile mode');
   }
   if (entries.some(phone => !phonePattern.test(phone) || syntheticPhone.test(phone))) {
     throw new Error('Development notification recipients require real E.164 numbers');
   }
   const recipients = new Set(entries);
-  const permitsLive = (phone, synthetic) => mode === 'synthetic' ? recipients.has(phone) : !synthetic;
+  const permitsLive = (phone, synthetic) => mode === 'demo' ? false :
+    mode === 'synthetic' ? recipients.has(phone) : !synthetic;
   if (mode === 'off') return { mode, key, permitsLive };
   if (production || !key || !loopback.has(host) ||
       origins.some(origin => !loopback.has(new URL(origin).hostname))) {
@@ -42,7 +43,8 @@ function mobileConfig(env, { host, origins, production, key }) {
   if (databaseFile && (!databaseFile.isFile() || databaseFile.nlink !== 1 || databaseFile.uid !== process.getuid())) {
     throw new Error('Synthetic verification requires a separate, owner-controlled database file');
   }
-  return { mode, key, outbox, recipients, permitsLive };
+  return { mode, key, outbox, recipients, permitsLive,
+    permitsDemoWhatsApp: mode === 'demo' ? phone => recipients.has(phone) : undefined };
 }
 
 module.exports = { mobileConfig, syntheticPhone };

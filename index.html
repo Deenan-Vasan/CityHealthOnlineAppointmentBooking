@@ -43,7 +43,7 @@
       <label>Password <input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
       <div class="site-actions">
         <button type="button" class="btn btn-outline" data-mobile-open="register">Create account</button>
-        <button type="button" class="btn btn-outline" data-mobile-open="recover">Forgot password?</button>
+        <button type="button" class="btn btn-outline" data-mobile-open="recover" hidden>Forgot password?</button>
       </div>
       <p id="cityhealthSignInFeedback" role="alert"></p>
       <div class="ch-auth-actions">
@@ -59,7 +59,7 @@
       <div class="site-form-grid">
         <label data-mobile-field="register">Full name <input name="name" autocomplete="name" maxlength="80" required></label>
         <label>Mobile number with country code <input name="mobile" type="tel" autocomplete="tel" maxlength="40" value="+91" required></label>
-        <label data-mobile-field="register">Gender (optional)
+        <label data-mobile-field="register" data-mobile-legacy>Gender (optional)
           <select name="gender"><option value="">Select</option><option value="woman">Woman</option><option value="man">Man</option>
             <option value="nonbinary">Nonbinary</option><option value="self_described">Another identity</option>
             <option value="prefer_not_to_say">Prefer not to say</option></select>
@@ -68,7 +68,7 @@
         <label data-mobile-field="register">Password <input name="password" type="password" autocomplete="new-password" minlength="16" maxlength="256" required></label>
         <label data-mobile-field="register">Confirm password <input name="confirmPassword" type="password" autocomplete="new-password" minlength="16" maxlength="256" required></label>
       </div>
-      <fieldset data-mobile-field="register" class="site-mobile-options">
+      <fieldset data-mobile-field="register" data-mobile-legacy class="site-mobile-options">
         <legend>Optional notifications</legend>
         <label class="site-whatsapp-check"><input type="checkbox" name="whatsapp"> Appointment updates, reminders and generic care updates on WhatsApp</label>
         <label class="site-whatsapp-check"><input type="checkbox" name="voice"> Automated AI calls about appointment attendance</label>
@@ -76,7 +76,7 @@
       <div data-mobile-field="register">
         <details><summary>Terms of Service and Privacy Notice</summary>
           <p>CityHealth is a scheduling demo. Use synthetic information only. The demo does not provide medical care.</p>
-          <p>CityHealth stores your name, account details and appointments to provide access to the demo. Your mobile number is encrypted and used for account access and recovery. Optional notifications use it with your consent. You can withdraw each preference from your dashboard.</p>
+          <p>CityHealth stores your name, account details and appointments to provide access to the demo. Your mobile number is encrypted and used for account access. Optional notifications use it with your consent. You can withdraw each preference from your dashboard.</p>
         </details>
         <label class="site-whatsapp-check"><input type="checkbox" name="terms" required> I acknowledge the Terms of Service and Privacy Notice.</label>
       </div>
@@ -296,6 +296,16 @@
           <p id="mobileContactIdentity"></p>
           <p>Time zone <a id="mobileProfileTimezone" href="#dashboardTimezone"></a></p>
           <button type="button" class="btn btn-outline" data-mobile-open="contact" id="mobileEdit">Add and verify mobile</button>
+          <details>
+            <summary>Change password</summary>
+            <form id="mobilePasswordForm" method="post">
+              <label>Current password <input name="currentPassword" type="password" autocomplete="current-password" maxlength="256" required></label>
+              <label>New password <input name="newPassword" type="password" autocomplete="new-password" minlength="16" maxlength="256" required></label>
+              <label>Confirm new password <input name="confirmPassword" type="password" autocomplete="new-password" minlength="16" maxlength="256" required></label>
+              <button type="submit" class="btn btn-outline">Save password</button>
+              <p id="mobilePasswordStatus" role="status"></p>
+            </form>
+          </details>
           <div id="mobilePreferences" hidden>
             <div class="site-mobile-channel">
               <h3>WhatsApp notifications</h3>

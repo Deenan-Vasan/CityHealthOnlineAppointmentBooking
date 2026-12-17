@@ -29,14 +29,15 @@ function createBookingNotifications({ mobile, whatsapp, reminders, whatsappConfi
       const consent = isVoice ? ready.voiceConsent : ready.whatsappConsent;
       const verified = isVoice ? ready.voiceVerified : ready.whatsappVerified;
       const state = item?.state ?? (!provider.enabled || !ready.scheduler.enabled ? 'disabled' : 'not_applicable');
-      const result = channel(state, consent, verified);
+      const result = ready.demo && state === 'disabled' && consent ? state : channel(state, consent, verified);
       return { state: result, ...(result === state && item && { dueAt: item.dueAt, simulated: item.simulated }) };
     }
     const recorded = ['accepted','sent','delivered','read','failed','unknown','superseded'].includes(confirmation);
     return {
-      confirmation: recorded ? confirmation : channel(confirmation, ready.whatsappConsent, ready.whatsappVerified),
+      confirmation: recorded ? confirmation : channel(confirmation, ready.whatsappConsent,
+        ready.demo || ready.whatsappVerified),
       reminder: reminder('reminder'), join: reminder('join'), voice: reminder('voice', true),
-      setupIncomplete: !ready.mobileVerified || (ready.whatsappConsent && !ready.whatsappVerified),
+      setupIncomplete: !ready.demo && (!ready.mobileVerified || (ready.whatsappConsent && !ready.whatsappVerified)),
     };
   }
 

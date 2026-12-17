@@ -23,6 +23,7 @@ window.CityHealthMobile = (() => {
   let mode;
   let challengeId;
   let policies;
+  let demo;
   let busy = false;
   let profile;
   let profileRevision = 0;
@@ -31,6 +32,9 @@ window.CityHealthMobile = (() => {
   const errorText = error => error.feedback || 'The request could not be completed. Try again.';
   const value = (form, name) => form.elements[name].value;
   const checked = (form, name) => form.elements[name].checked;
+  auth.request('/auth/mobile').then(config => {
+    document.querySelector('[data-mobile-open="recover"]').hidden = !config.verificationAvailable;
+  }).catch(() => {});
 
   async function open(action) {
     if (dialog.open) return;
@@ -40,6 +44,7 @@ window.CityHealthMobile = (() => {
       signIn.close();
     }
     mode = action;
+    demo = false;
     challengeId = undefined;
     openSignIn.hidden = action === 'contact';
     start.reset();
@@ -56,10 +61,22 @@ window.CityHealthMobile = (() => {
     try {
       const config = await auth.request('/auth/mobile');
       if (!dialog.open || mode !== action) return;
-      if (!config.verificationAvailable) {
+      if (!config.verificationAvailable && !config.demo) {
         status.textContent = 'Mobile verification is currently unavailable.';
         return;
       }
+      demo = config.demo;
+      if (demo && action === 'recover') {
+        status.textContent = 'Password recovery is unavailable in this demo.';
+        return;
+      }
+      for (const field of start.querySelectorAll('[data-mobile-legacy]')) {
+        field.hidden = demo || action !== 'register';
+        for (const input of field.querySelectorAll('input,select')) input.disabled = field.hidden;
+      }
+      if (demo && action === 'contact') get('mobileAccountTitle').textContent = 'Update your account mobile';
+      start.querySelector('[type="submit"]').textContent = demo ?
+        (action === 'register' ? 'Create account' : 'Save mobile number') : 'Request verification code';
       policies = { termsVersion: config.termsVersion, whatsappPolicy: config.whatsappPolicy, voicePolicy: config.voicePolicy };
       status.textContent = action === 'contact' ? 'Changing your number withdraws preferences for the previous destination.' :
         'Use a reserved test number, such as +1 202 555 0100, or a number authorized for this development instance.';
@@ -72,6 +89,8 @@ window.CityHealthMobile = (() => {
     const mobile = value(start, 'mobile').trim();
     if (mode === 'contact') return { mobile, currentPassword: value(start, 'currentPassword') };
     if (mode === 'recover') return { mobile };
+    if (demo) return { mobile, name: value(start, 'name'), password: value(start, 'password'),
+      confirmPassword: value(start, 'confirmPassword'), terms: checked(start, 'terms'), termsVersion: policies.termsVersion };
     const gender = value(start, 'gender');
     return { mobile, name: value(start, 'name'), ...(gender && { gender }), password: value(start, 'password'),
       confirmPassword: value(start, 'confirmPassword'), terms: checked(start, 'terms'), ...policies,
@@ -93,6 +112,24 @@ window.CityHealthMobile = (() => {
 
   async function requestCode() {
     await submit(async () => {
+      if (demo) {
+        const body = startBody();
+        if (mode === 'register') {
+          await auth.request('/auth/register', body);
+          try {
+            await auth.request('/auth/login', { username: body.mobile, password: body.password });
+            window.location.assign('/dashboard');
+          } catch {
+            start.reset();
+            start.hidden = true;
+            status.textContent = 'Your account is ready. Sign in with your mobile number and password.';
+          }
+        } else {
+          await auth.request('/patients/me/contact/mobile', body);
+          window.location.replace('/dashboard');
+        }
+        return;
+      }
       const result = await auth.request(routes[mode] + '/start', startBody());
       challengeId = result.challengeId;
       start.hidden = true;
@@ -138,18 +175,27 @@ window.CityHealthMobile = (() => {
     profile = data;
     get('mobileContactName').textContent = data.name;
     get('mobileProfileTimezone').textContent = window.CityHealthTime.displayZone();
-    get('mobileContactIdentity').textContent = data.mobileVerified ? (data.mockMobileVerification ? 'Mock-verified account mobile · ' : 'Verified account mobile · ') + data.maskedMobile :
+    get('mobileContactIdentity').textContent = data.demo && data.registeredMobile && !data.mobileVerified ?
+      'Registered mobile · ' + data.maskedMobile + ' · Ownership unverified' :
+      data.mobileVerified ? (data.mockMobileVerification ? 'Mock-verified account mobile · ' : 'Verified account mobile · ') + data.maskedMobile :
       'No verified account mobile.';
-    mobileEdit.textContent = data.registeredMobile ? 'Change and verify mobile' : 'Add and verify mobile';
-    mobileEdit.disabled = !data.canVerifyMobile;
-    get('mobilePreferences').hidden = !data.mobileVerified;
-    get('mobileWhatsAppState').textContent = data.whatsappVerified ? 'WhatsApp number verified.' :
+    mobileEdit.textContent = data.demo ? (data.registeredMobile ? 'Change mobile number' : 'Add mobile number') :
+      data.registeredMobile ? 'Change and verify mobile' : 'Add and verify mobile';
+    mobileEdit.disabled = !data.demo && !data.canVerifyMobile;
+    get('mobilePreferences').hidden = data.demo ? !data.registeredMobile : !data.mobileVerified;
+    get('mobileWhatsAppState').textContent = data.demo ? [
+      data.whatsappConsent ? 'WhatsApp consent saved.' : 'WhatsApp consent is off.',
+      data.authorizedTestDestination && 'Authorized test destination.',
+      data.whatsappVerified && 'WhatsApp number verified.',
+      data.heldWhatsAppAuthorized ? 'Enabled for testing. Each message is held for operator approval.' : 'Live delivery disabled.',
+    ].filter(Boolean).join(' ') : data.whatsappVerified ? 'WhatsApp number verified.' :
       data.whatsappConsent ? 'Consent saved. Separate WhatsApp verification is required for delivery.' : 'WhatsApp consent is off.';
     whatsappButton.textContent = data.whatsappConsent ? 'Withdraw WhatsApp consent' : 'Allow WhatsApp notifications';
     whatsappVerify.hidden = !data.whatsappConsent || data.whatsappVerified || !data.whatsappCanVerify;
     whatsappRefresh.hidden = whatsappVerify.hidden;
     if (whatsappVerify.hidden) clearWhatsAppCode();
-    get('mobileVoiceState').textContent = data.voiceConsent ? 'AI reminder call consent saved.' : 'AI reminder call consent is off.';
+    get('mobileVoiceState').textContent = (data.voiceConsent ? 'AI reminder call consent saved.' : 'AI reminder call consent is off.') +
+      (data.demo ? ' Live calling disabled.' : '');
     voiceLanguage.replaceChildren(...data.voiceLanguages.map(language => new Option(language, language)));
     voiceLanguage.value = data.voiceLanguage;
     voiceLanguage.disabled = data.voiceConsent;
@@ -218,7 +264,7 @@ window.CityHealthMobile = (() => {
       const data = await auth.request('/patients/me/contact');
       if (revision !== profileRevision || panel.hidden) return;
       render(data);
-      feedback.textContent = data.canVerifyMobile ? '' : 'Mobile verification is currently unavailable.';
+      feedback.textContent = data.demo || data.canVerifyMobile ? '' : 'Mobile verification is currently unavailable.';
       return data;
     } catch (error) {
       if (revision === profileRevision && !panel.hidden) feedback.textContent = errorText(error);
@@ -267,6 +313,27 @@ window.CityHealthMobile = (() => {
 
   whatsappButton.addEventListener('click', () => setConsent('whatsapp'));
   voiceButton.addEventListener('click', () => setConsent('voice'));
+  get('mobilePasswordForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const status = get('mobilePasswordStatus');
+    const button = form.querySelector('[type="submit"]');
+    const newPassword = value(form, 'newPassword');
+    if (newPassword !== value(form, 'confirmPassword')) {
+      status.textContent = 'The new passwords must match.';
+      return;
+    }
+    button.disabled = true;
+    try {
+      await auth.request('/auth/password', { currentPassword: value(form, 'currentPassword'), newPassword });
+      window.location.replace('/dashboard');
+    } catch (error) {
+      status.textContent = errorText(error);
+    } finally {
+      form.reset();
+      button.disabled = false;
+    }
+  });
   whatsappRefresh.addEventListener('click', refresh);
   whatsappVerify.addEventListener('click', async () => {
     const revision = profileRevision;

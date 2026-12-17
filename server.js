@@ -29,6 +29,7 @@ function start(config) {
   }
   const store = createStore({ filename: config.databasePath });
   const app = createApp({ config, store, logger });
+  app.locals.mobile.invalidateDemoChallenges();
   const timers = [];
   const running = new Map();
 

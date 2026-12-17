@@ -13,14 +13,15 @@ const states = ['accepted', 'sent', 'delivered', 'read'];
 const reminders = new Set(['reminder', 'join', 'followup']);
 const terminal = ['sent','delivered','read','failed','skipped','superseded','dry_run','unknown'];
 
-function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic) => !synthetic) {
+function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic) => !synthetic, permitsDemoWhatsApp) {
   const crypto = contactCrypto(config.key);
   const hash = crypto.digest;
   const contact = patient => db.get('SELECT * FROM whatsapp_contacts WHERE patient_id=?', patient);
   const event = id => db.get('SELECT * FROM whatsapp_events WHERE id=?', id);
   const destination = number => hash('destination', number);
   const canVerify = row => !row?.mobile_synthetic || (row.phone_hash && permitsLive(open(row), true));
-  const channelVerified = row => Boolean(row?.state === 'verified' && row.policy === config.policy && canVerify(row));
+  const channelVerified = row => Boolean(row?.state === 'verified' && row.policy === config.policy &&
+    (permitsDemoWhatsApp || canVerify(row)));
   const verified = row => channelVerified(row) && (config.dryRun || permitsLive(open(row), Boolean(row.mobile_synthetic)));
   const eligible = (row, item) => verified(row) && row.consent_at <= item.created_at &&
     db.get('SELECT active FROM users WHERE id=?', row.patient_id)?.active === 1;
@@ -59,7 +60,7 @@ function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic)
     const previous = contact(patient);
     const digest = destination(number);
     if (previous?.mobile_hash && previous.mobile_hash !== digest) {
-      throw new HttpError(409, 'Use your verified account mobile or change it in your profile.');
+        throw new HttpError(409, 'Use your registered account mobile or change it in your profile.');
     }
     if (previous?.phone_hash === digest && previous.policy === policy && previous.state !== 'withdrawn') return;
     const now = clock();
@@ -97,11 +98,16 @@ function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic)
   }
 
   function withdrawBySender(sender) {
-    const row = db.get("SELECT patient_id FROM whatsapp_contacts WHERE phone_hash=? AND state='verified'", sender);
-    if (row) clearContact(row.patient_id);
+    const rows = db.all("SELECT * FROM whatsapp_contacts WHERE phone_hash=? AND state IN ('verified','pending')", sender);
+    for (const row of rows) {
+      if (row.state === 'verified' || (permitsDemoWhatsApp && row.mobile_synthetic && row.phone_hash === row.mobile_hash)) {
+        clearContact(row.patient_id);
+      }
+    }
   }
 
   function challenge(patient) {
+    if (permitsDemoWhatsApp) throw new HttpError(404, 'WhatsApp verification is disabled in this demo.');
     if (!config.webhookReady || !phonePattern.test(config.businessPhone || '')) {
       throw new HttpError(503, 'Phone verification is not configured.');
     }
@@ -116,6 +122,7 @@ function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic)
   }
 
   function confirmPhone(sender, text) {
+    if (permitsDemoWhatsApp) return;
     if (typeof text !== 'string' || !/^CITYHEALTH VERIFY [a-zA-Z0-9_-]{24}$/.test(text)) return;
     const row = db.get(`SELECT * FROM whatsapp_contacts WHERE state='pending' AND phone_hash=? AND
       challenge_hash=? AND challenge_until>? AND policy=?`, sender, hash('challenge', text), clock(), config.policy);
@@ -301,8 +308,18 @@ function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic)
     return { phone, hash: row.phone_hash, masked: '•••• ' + phone.slice(-4), verifiedAt: row.verified_at };
   }
 
+  function demoDestination(row) {
+    if (!config.hold || !config.enabled || !permitsDemoWhatsApp || !row?.mobile_synthetic ||
+        !row.phone_hash || row.phone_hash !== row.mobile_hash || row.policy !== config.policy ||
+        !['pending', 'verified'].includes(row.state) ||
+        db.get('SELECT active FROM users WHERE id=?', row.patient_id)?.active !== 1) return null;
+    const phone = open(row);
+    if (!permitsDemoWhatsApp(phone) || destination(phone) !== row.phone_hash) return null;
+    return { phone, hash: row.phone_hash, masked: '•••• ' + phone.slice(-4), verifiedAt: row.verified_at };
+  }
+
   const matchesDestination = (phone, expected) => Boolean(config.key && phonePattern.test(phone) && destination(phone) === expected);
-  return { setConsent, clearContact, channelVerified, verifiedDestination, matchesDestination, contact, destination, eligible, enqueueScheduledReminder, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent, payloadContext,
+  return { setConsent, clearContact, channelVerified, verifiedDestination, demoDestination, matchesDestination, contact, destination, eligible, enqueueScheduledReminder, profile, optIn, withdraw, withdrawBySender, challenge, confirmPhone, enqueueReminder, isCurrent, payloadContext,
     event, update, startAttempt, finishAttempt, accepted, receipt, button, maintenance };
 }
 

@@ -52,7 +52,8 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
   app.locals.scribe = scribe;
   const scheduling = reminderRepository(db, clock, config.reminders);
   const permitsLive = config.mobile?.permitsLive;
-  const whatsapp = createWhatsApp({ db, appointments, config: config.whatsapp, transport: whatsappTransport, clock, logger, scheduling, permitsLive });
+  const whatsapp = createWhatsApp({ db, appointments, config: config.whatsapp, transport: whatsappTransport, clock, logger,
+    scheduling, permitsLive, permitsDemoWhatsApp: config.mobile?.permitsDemoWhatsApp });
   app.locals.whatsapp = whatsapp;
   const mobile = createMobile({ db, accounts, contacts: whatsapp.repo,
     config: config.mobile || { mode: 'off', key: config.whatsapp.key }, whatsappPolicy: config.whatsapp.policy,
@@ -145,7 +146,7 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
     parser(req, res, next);
   });
   api.use(auth.read);
-  api.use(whatsappRoutes(whatsapp, config.whatsapp), outboundVoiceRoutes(outbound), reminderRoutes(reminders));
+  api.use(whatsappRoutes(whatsapp, config.whatsapp, mobile.demo), outboundVoiceRoutes(outbound), reminderRoutes(reminders));
   api.use('/auth', authRoutes(auth, agent.stopRoom));
   api.use(mobileRoutes(mobile, auth, notifications));
   api.use(accountRoutes({ accounts, auth }), appointmentRoutes({ appointments, consultations, scribe, clock }), clinicalRoutes(scribe));

@@ -41,7 +41,7 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
   function notificationStatus(patient) {
     const target = destination(patient);
     const preference = repo.preference(patient);
-    return { enabled: config.enabled && !config.emergencyStop, dryRun: config.dryRun, verifiedNumber: target?.masked ?? null,
+    return { enabled: config.enabled && !config.emergencyStop, dryRun: config.dryRun, verifiedNumber: target?.verifiedAt ? target.masked : null,
       optedIn: Boolean(preference?.enabled && target && preference.destination_hash === target.hash &&
         preference.destination_verified_at === target.verifiedAt && preference.consent_version === config.policy),
       consentAt: preference?.enabled ? preference.changed_at : null, policy: config.policy,
@@ -71,7 +71,7 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
     }
     const target = destination(appointment.patientId);
     const preferences = repo.preference(appointment.patientId);
-    if (!target || (live && !permitsLive(target.phone, target.synthetic)) || !preferences?.enabled || preferences.consent_version !== config.policy ||
+    if (!target?.verifiedAt || (live && !permitsLive(target.phone, target.synthetic)) || !preferences?.enabled || preferences.consent_version !== config.policy ||
         target.hash !== preferences.destination_hash || target.verifiedAt !== preferences.destination_verified_at ||
         !Object.hasOwn(config.languages, preferences.language)) {
       throw new HttpError(409, 'Current voice-call consent and a verified destination are required.');

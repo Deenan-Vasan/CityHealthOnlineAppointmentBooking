@@ -13,8 +13,8 @@ function signed(bytes, signature, secret) {
     timingSafeEqual(createHmac('sha256', secret).update(bytes).digest(), Buffer.from(signature, 'hex'));
 }
 
-function createWhatsApp({ db, appointments, config, transport, clock, logger, scheduling, permitsLive }) {
-  const repo = whatsappRepository(db, config, clock, permitsLive);
+function createWhatsApp({ db, appointments, config, transport, clock, logger, scheduling, permitsLive, permitsDemoWhatsApp }) {
+  const repo = whatsappRepository(db, config, clock, permitsLive, permitsDemoWhatsApp);
   const vobiz = createVobiz(config, transport);
   let registry = null;
   let checked = 0;
@@ -106,7 +106,11 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     if (item.state !== 'queued') return item.state;
     if (!config.enabled) return 'disabled';
     if (!repo.isCurrent(item, appointment) || item.expires_at <= clock()) return 'not_applicable';
-    if (!repo.eligible(repo.contact(item.patient_id), item)) return 'skipped';
+    const contact = repo.contact(item.patient_id);
+    if (permitsDemoWhatsApp && config.hold) {
+      return repo.demoDestination(contact) && contact.consent_at <= item.created_at ? 'held_for_review' : 'skipped';
+    }
+    if (!repo.eligible(contact, item)) return 'skipped';
     if (config.hold) return 'held_for_review';
     if (config.dryRun) return 'dry_run';
     const template = templateStatus('confirmation');
@@ -177,9 +181,11 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
       throw new HttpError(409, 'No unattempted confirmation is available for that booking.');
     }
     const contact = repo.contact(item.patient_id);
-    const target = repo.verifiedDestination(item.patient_id);
-    if (!contact?.mobile_synthetic || !target || !permitsLive?.(target.phone, true) || !repo.eligible(contact, item)) {
-      throw new HttpError(409, 'The test destination must be allowlisted, independently verified and opted in.');
+    const target = permitsDemoWhatsApp ? repo.demoDestination(contact) : repo.verifiedDestination(item.patient_id);
+    const eligible = permitsDemoWhatsApp ? target && contact.consent_at <= item.created_at :
+      target && permitsLive?.(target.phone, true) && repo.eligible(contact, item);
+    if (!contact?.mobile_synthetic || !eligible) {
+      throw new HttpError(409, 'The test destination lacks current authorization or consent.');
     }
     const template = config.templates.confirmation;
     const definition = templateSpec(config, template, registry);
@@ -187,10 +193,11 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     const payload = makeTemplate(config, template, definition, appointment, {}, scheduling?.zone(item.patient_id));
     const fields = payload.components[0].parameters.map(part => part.text);
     const message = definition.body.replace(/\{\{([1-9]\d*)\}\}/g, (_, position) => fields[Number(position) - 1]);
-    const review = { bookingId, recipient: target.masked, verified: true, consent: true,
+    const review = { bookingId, recipient: target.masked, verified: repo.channelVerified(contact), consent: true,
+      ...(permitsDemoWhatsApp && { authorizedTestDestination: true }),
       template: template.name, language: template.language, header: definition.header, message, footer: definition.footer,
       automaticDelivery: false };
-    const scope = [config.authId, config.channel, config.waba, item.id, target.hash, target.verifiedAt, review];
+    const scope = [config.authId, config.channel, config.waba, item.id, target.hash, target.verifiedAt, contact.consent_at, review];
     const fingerprint = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
     return { item, contact, payload, review: { ...review, fingerprint } };
   }

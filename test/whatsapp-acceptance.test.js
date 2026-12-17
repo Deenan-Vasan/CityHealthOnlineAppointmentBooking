@@ -106,3 +106,125 @@ test('held WhatsApp previews a verified committed booking and releases it at mos
   assert.equal(signedReceipt, 200);
   assert.equal(f.eventFor(appointment.id,'confirmation').state, 'delivered');
 });
+
+test('isolated demo registers without OTP and keeps destination authorization separate from ownership', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cityhealth-demo-whatsapp-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const outbox = path.join(directory, 'codes');
+  fs.mkdirSync(outbox, { mode: 0o700 });
+  const filename = path.join(directory, 'synthetic-mobile.sqlite');
+  const recipient = '+12025550255';
+  const reserved = '+12025550135';
+  const env = { CITYHEALTH_DATABASE_PATH: filename, CITYHEALTH_MOBILE_VERIFICATION: 'demo',
+    CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX: outbox, CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS: recipient,
+    CITYHEALTH_DEV_WHATSAPP_HOLD: 'true', CITYHEALTH_SCRIBE_ENABLED: 'false' };
+  const definition = { body: 'Hi {{1}}. Booking {{2}} with {{3}} on {{4}} at {{5}}. {{6}}.',
+    parameters: ['patientName','bookingId','doctorName','appointmentDate','appointmentTime','consultationType'] };
+  const f = await fixture(t, { filename, extraTemplates: { cityhealth_appointment_confirmation: definition }, env });
+  const { db } = f.store;
+  const { mobile } = f.app.locals;
+  assert.throws(() => loadConfig({ ...env, NODE_ENV:'production', ALLOWED_ORIGINS:'https://example.com' }));
+  assert.throws(() => loadConfig({ ...env, HOST:'0.0.0.0', CITYHEALTH_WHATSAPP_DATA_KEY:'d'.repeat(64) }));
+  assert.throws(() => loadConfig({ ...env, CITYHEALTH_DEV_WHATSAPP_HOLD:'false', CITYHEALTH_WHATSAPP_ENABLED:'true',
+    CITYHEALTH_WHATSAPP_DATA_KEY:'d'.repeat(64) }));
+  const policy = await f.request('/auth/mobile', null);
+  assert.equal(policy.demo, true);
+  assert.equal(policy.verificationAvailable, false);
+  const password = 'Synthetic demo acceptance password';
+  const body = { name:'Synthetic Patient', mobile:'+1 (202) 555-0255', password, confirmPassword:password,
+    terms:true, termsVersion:policy.termsVersion };
+  await f.request('/auth/register/start', null, body, 404);
+  await f.request('/auth/recovery/start', null, { mobile:recipient }, 404);
+  await f.request('/auth/recovery/verify', null, {}, 404);
+  await f.request('/auth/register', null, { ...body, mobile:'+12025550256' }, 400);
+  await f.request('/auth/register', null, { ...body, whatsapp:true }, 400);
+  await f.request('/auth/register', null, body, 201);
+  await f.request('/auth/register', null, { ...body, mobile:recipient }, 409);
+  assert.deepEqual(fs.readdirSync(outbox), []);
+  assert.equal(db.get('SELECT count(*) AS count FROM mobile_verification_challenges').count, 0);
+  await f.request('/auth/login', null, { username:recipient, password:'incorrect' }, 401);
+  const cookie = await f.request('/auth/login', null, { username:recipient, password });
+  const profile = () => f.request('/patients/me/contact', cookie);
+  const contact = '/patients/me/contact';
+  const { user: patient } = await f.request('/auth/session', cookie);
+  assert.match(f.store.accounts.patient(patient.id).mrn, /^MRN-/);
+  assert.equal((await profile()).mobileVerified, false);
+  assert.equal((await profile()).whatsappVerified, false);
+  assert.equal((await profile()).whatsappConsent, false);
+  assert.equal((await profile()).voiceConsent, false);
+  assert.equal((await profile()).authorizedTestDestination, true);
+  assert.equal((await f.request('/auth/session', f.cookies.patient)).user.id, f.actors.patient);
+  await f.request('/patients/me/whatsapp/verification', cookie, {}, 404);
+
+  let slotNumber = 0;
+  async function book(session = cookie) {
+    const at = f.appointment.startsAt + ++slotNumber * 1800000;
+    f.store.appointments.addSlots(null, f.actors.doctor, [at]);
+    const [slot] = f.store.appointments.available(f.actors.doctor, at, at + 1);
+    return (await f.request('/appointments', session, { slotId:slot.id }, 201)).appointment;
+  }
+  const withoutConsent = await book();
+  await assert.rejects(f.wa.reviewConfirmation(withoutConsent.id));
+  const preference = (optedIn, session = cookie) => f.request(contact + '/consent', session,
+    { channel:'whatsapp', optedIn, policy:policy.whatsappPolicy });
+  await preference(true);
+  await f.request(contact + '/consent', cookie, { channel:'voice', optedIn:true,
+    policy:policy.voicePolicy, language:(await profile()).voiceLanguage });
+  assert.equal((await profile()).voiceConsent, true);
+  assert.equal((await profile()).voiceVerified, false);
+  assert.equal((await profile()).heldWhatsAppAuthorized, true);
+
+  db.run("UPDATE whatsapp_contacts SET challenge_hash='obsolete',challenge_until=? WHERE patient_id=?", f.clock() + 60_000, patient.id);
+  mobile.invalidateDemoChallenges();
+  assert.equal(db.get('SELECT challenge_hash FROM whatsapp_contacts WHERE patient_id=?', patient.id).challenge_hash, null);
+  const first = await book();
+  const preview = await f.wa.reviewConfirmation(first.id);
+  assert.equal(preview.verified, false);
+  assert.equal(preview.authorizedTestDestination, true);
+  assert.equal(preview.recipient, '•••• 0255');
+  assert.match(preview.message, new RegExp(first.id));
+  assert.equal(f.wa.confirmationStatus(first), 'held_for_review');
+  await f.wa.tick();
+  await assert.rejects(f.wa.releaseConfirmation(first.id, '0'.repeat(64)));
+  assert.equal(f.sends.length, 0);
+  const deliveries = await Promise.allSettled([f.wa.releaseConfirmation(first.id, preview.fingerprint),
+    f.wa.releaseConfirmation(first.id, preview.fingerprint)]);
+  assert.equal(deliveries.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.eventFor(first.id, 'confirmation').state, 'accepted');
+  assert.equal(await f.webhook({ status:{ recipient_id:recipient.slice(1), status:'delivered' } }), 200);
+  assert.equal(f.eventFor(first.id, 'confirmation').state, 'delivered');
+
+  const second = await book();
+  const secondPreview = await f.wa.reviewConfirmation(second.id);
+  const stop = { from:recipient.slice(1), id:'wamid.stop', type:'text', text:{ body:'STOP' } };
+  assert.equal(await f.webhook({ message:stop, badSignature:true }), 401);
+  assert.equal((await profile()).whatsappConsent, true);
+  assert.equal(await f.webhook({ message:stop }), 200);
+  assert.equal((await profile()).whatsappConsent, false);
+  assert.equal((await profile()).voiceConsent, true);
+  await assert.rejects(f.wa.releaseConfirmation(second.id, secondPreview.fingerprint));
+  assert.equal(f.sends.length, 1);
+
+  await preference(true);
+  const beforeChange = await book();
+  const beforeChangeReview = await f.wa.reviewConfirmation(beforeChange.id);
+  await f.request(contact + '/mobile', cookie, { mobile:reserved, currentPassword:password }, 204);
+  await f.request(contact, cookie, undefined, 401);
+  const newCookie = await f.request('/auth/login', null, { username:reserved, password });
+  const changed = await f.request(contact, newCookie);
+  assert.equal(changed.mobileVerified, false);
+  assert.equal(changed.authorizedTestDestination, false);
+  assert.equal(changed.whatsappConsent, false);
+  assert.equal(changed.voiceConsent, false);
+  await assert.rejects(f.wa.releaseConfirmation(beforeChange.id, beforeChangeReview.fingerprint));
+  await preference(true, newCookie);
+  const nonAllowlisted = await book(newCookie);
+  await assert.rejects(f.wa.reviewConfirmation(nonAllowlisted.id));
+  assert.equal(f.sends.length, 1);
+  const newPassword = 'Updated synthetic demo password';
+  await f.request('/auth/password', newCookie, { currentPassword:'incorrect', newPassword }, 401);
+  await f.request('/auth/password', newCookie, { currentPassword:password, newPassword }, 204);
+  await f.request('/auth/login', null, { username:reserved, password }, 401);
+  await f.request('/auth/login', null, { username:reserved, password:newPassword });
+});

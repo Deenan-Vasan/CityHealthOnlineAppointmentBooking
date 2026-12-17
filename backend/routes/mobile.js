@@ -13,6 +13,13 @@ function validMobile(value) {
   return phone;
 }
 
+function demoNumber(value) {
+  if (typeof value !== 'string' || !/^(\+|00)/.test(value.trim())) {
+    throw new HttpError(400, 'Include the international country code.');
+  }
+  return validMobile(value);
+}
+
 function credentials(body) {
   if (!validPassword(body.password) || body.password !== body.confirmPassword) {
     throw new HttpError(400, 'Enter matching passwords of at least 16 characters.');
@@ -35,7 +42,23 @@ function mobileRoutes(mobile, auth, notifications) {
   const profileLimit = rateLimit(12, 60_000, req => req.session.user.id);
   const provision = auth.provisionPassword;
 
-  router.get('/auth/mobile', (_req, res) => res.json({ verificationAvailable: mobile.available, ...mobile.policies() }));
+  router.get('/auth/mobile', (_req, res) => res.json({ verificationAvailable: mobile.available,
+    ...(mobile.demo && { demo: true }), ...mobile.policies() }));
+  router.post('/auth/register', startLimit, asyncRoute(async (req, res) => {
+    if (!mobile.demo) throw new HttpError(404, 'Demo registration is disabled.');
+    const body = validateBody(req, ['name','mobile','password','confirmPassword','terms','termsVersion']);
+    credentials(body);
+    if (!validName(body.name) || body.terms !== true || body.termsVersion !== termsVersion) {
+      throw new HttpError(400, 'Enter your name and acknowledge the current terms and privacy notice.');
+    }
+    await mobile.registerDemo({ name: body.name.trim(), phone: demoNumber(body.mobile), password: body.password }, provision);
+    res.status(201).json({ registered: true });
+  }));
+  router.use(['/auth/register/start','/auth/register/verify','/auth/recovery',
+    '/patients/me/contact/start','/patients/me/contact/verify'], (_req, _res, next) => {
+    if (mobile.demo) throw new HttpError(404, 'Code verification is disabled in this demo.');
+    next();
+  });
   router.post('/auth/register/start', startLimit, asyncRoute(async (req, res) => {
     const body = validateBody(req, ['name','mobile','gender','password','confirmPassword','terms','termsVersion','whatsapp','voice','whatsappPolicy','voicePolicy']);
     credentials(body);
@@ -73,6 +96,19 @@ function mobileRoutes(mobile, auth, notifications) {
 
   router.get('/patients/me/contact', patient, (req, res) => res.json(mobile.profile(req.session.user.id)));
   router.get('/patients/me/notification-readiness', patient, (req, res) => res.json(notifications.readiness(req.session.user.id)));
+  router.post('/patients/me/contact/mobile', patient, profileLimit, asyncRoute(async (req, res) => {
+    if (!mobile.demo) throw new HttpError(404, 'Demo mobile changes are disabled.');
+    const { mobile: number, currentPassword } = validateBody(req, ['mobile','currentPassword']);
+    const phone = demoNumber(number);
+    if (typeof currentPassword !== 'string' || !currentPassword || currentPassword.length > 256) {
+      throw new HttpError(400, 'Enter your current password.');
+    }
+    await auth.reauthenticate(req.session, currentPassword);
+    mobile.changeDemoMobile(phone, req.session);
+    auth.revokeUser(req.session.user.id);
+    auth.logout(req, res);
+    res.status(204).end();
+  }));
   router.post('/patients/me/contact/start', patient, startLimit, asyncRoute(async (req, res) => {
     const { mobile: number, currentPassword } = validateBody(req, ['mobile','currentPassword']);
     const phone = validMobile(number);
