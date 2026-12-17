@@ -3,6 +3,7 @@
 // An instance owns exactly one preflight and one RTC connection. Retry uses a new instance
 // after cleanup; the server retains the same appointment, channel, and participant UID.
 function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, remotePlayer, notify, role, onCaption, onActive,
+  log = () => {}, reportNetwork = () => {},
   clock = () => performance.now(), setTimer = setTimeout, clearTimer = clearTimeout }) {
   const kinds = ['audio', 'video'];
   const inputs = { audio: 'audioinput', video: 'videoinput' };
@@ -113,9 +114,10 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
     input.pendingDevice = '';
     input.active = input.published = false;
     if (published && client && !stopped) Promise.resolve().then(() => {
-      if (!stopped) return client.unpublish(track);
-    }).catch(() => {});
+      if (!stopped) return Promise.resolve(client.unpublish(track)).then(() => log('local media unpublished', { media: kind }));
+    }).catch(() => log('local unpublish failed', { media: kind }, true));
     stopTrack(track, ended);
+    if (track) log('local track closed', { media: kind });
   }
 
   function lostDevice(kind, track) {
@@ -142,7 +144,12 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
     input.error = '';
     emit();
     try { await operation(input); }
-    catch (error) { if (!stopped) input.error = deviceError(error, kind); }
+    catch (error) {
+      if (!stopped) {
+        log('local media operation failed', { media: kind }, true);
+        input.error = deviceError(error, kind);
+      }
+    }
     finally {
       input.busy = false;
       if (!stopped) { emit(); scanDevices(); }
@@ -167,6 +174,7 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
         else await track.setEnabled(enable);
         if (stopped || input.track !== track) return;
         input.active = enable;
+        log('local media toggled', { media: kind, enabled: enable });
         if (kind === 'video') {
           if (enable) playLocal(track);
           else track.stop();
@@ -184,6 +192,7 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
         await agora.createCameraVideoTrack({ ...options, encoderConfig: '480p_1' });
       if (stopped) { stopTrack(track); return; }
       input.track = track;
+      log('local track created', { media: kind });
       input.ended = () => lostDevice(kind, track);
       track.on?.('track-ended', input.ended);
       try {
@@ -191,6 +200,7 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
           await client.publish(track);
           if (stopped || input.track !== track) return;
           input.published = true;
+          log('local media published', { media: kind });
         }
         input.active = true;
         if (kind === 'video') playLocal(track);
@@ -241,6 +251,7 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
     const entry = streams.get(kind);
     streams.delete(kind);
     try { entry?.track?.stop?.(); } catch {}
+    if (entry) log('remote subscription cleared', { media: kind });
     if (kind === 'audio') audioBlocked = false;
   }
 
@@ -258,9 +269,11 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
       if (!entry.track) throw new Error('Remote track unavailable');
       if (kind === 'video') entry.track.play(remotePlayer, { fit: 'contain', mirror: false });
       else entry.track.play();
+      log('subscribed', { media: kind });
     } catch {
       if (!stopped && streams.get(kind) === entry) {
         clearRemote(kind);
+        log('subscribe or playback failed', { media: kind }, true);
         message = 'Remote ' + kind + ' could not play. Ask the other participant to toggle their device.';
       }
     }
@@ -268,23 +281,30 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
   }
 
   function bindClient() {
-    listen(client, 'user-published', subscribe);
+    listen(client, 'user-published', (peer, kind) => {
+      if (!isPeer(peer) || !kinds.includes(kind)) return;
+      log('remote media published', { media: kind });
+      return subscribe(peer, kind);
+    });
     if (onCaption) listen(client, 'stream-message', (uid, data) => {
       if (!stopped && phase === 'active') onCaption(Number(uid), data, access);
     });
     listen(client, 'user-unpublished', (peer, kind) => {
-      if (!isPeer(peer)) return;
+      if (!isPeer(peer) || !kinds.includes(kind)) return;
+      log('remote media unpublished', { media: kind });
       clearRemote(kind);
       emit();
     });
     listen(client, 'user-joined', peer => {
       if (!isPeer(peer)) return;
+      log('remote user joined');
       peerPresent = true;
       peerSeen = true;
       emit();
     });
     listen(client, 'user-left', peer => {
       if (!isPeer(peer)) return;
+      log('remote user left');
       peerPresent = false;
       reconnecting.delete(Number(peer.uid));
       for (const kind of kinds) clearRemote(kind);
@@ -292,6 +312,7 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
     });
     listen(client, 'connection-state-change', next => {
       if (stopped) return;
+      log('connection changed', { state: ['CONNECTING', 'CONNECTED', 'RECONNECTING', 'DISCONNECTING', 'DISCONNECTED'].includes(next) ? next : 'unknown' });
       connection = next;
       if (phase === 'active' && next === 'DISCONNECTED') {
         stop('The RTC connection ended. Reopen the device check to rejoin.');
@@ -310,13 +331,16 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
     listen(client, 'media-reconnect-end', uid => mediaConnection(uid, false));
     listen(client, 'network-quality', stats => {
       if (stopped) return;
+      reportNetwork(stats);
       const next = [stats.uplinkNetworkQuality, stats.downlinkNetworkQuality].some(value => value >= 4);
       if (next !== poorNetwork) { poorNetwork = next; emit(); }
     });
     listen(client, 'token-privilege-will-expire', () => {
+      log('token expiring');
       if (roomUntil - validUntil > 1000 && validUntil - clock() <= 40000) return renew();
     });
     listen(client, 'token-privilege-did-expire', () => {
+      log('token expired', {}, true);
       stop('RTC access expired. Reopen the device check if the consultation is still open.');
     });
     listen(sdk, 'autoplay-failed', () => {
@@ -374,12 +398,14 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
         // Keep the old expiry watchdog in force until Agora accepts the replacement.
         await client.renewToken(next.token);
         if (stopped) return;
+        log('token renewed');
         syncDeadlines(next, requestedAt);
         message = '';
         scheduleTimers();
         emit();
       } catch (error) {
         if (stopped) return;
+        log('token renewal failed', {}, true);
         if (denied(error)) { stop('Consultation access is no longer valid. Return to your appointments.'); return; }
         message = 'Could not refresh call access. Retrying while the current access remains valid.';
         emit();
@@ -401,8 +427,6 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
     try {
       const agora = await getSdk();
       if (stopped) return;
-      agora.setLogLevel?.(4);
-      agora.disableLogUpload?.();
       const requestedAt = clock();
       const issued = await request('join', {});
       if (stopped) { await releaseGrant(issued.grant); return; }
@@ -410,10 +434,12 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
       syncDeadlines(issued, requestedAt);
       scheduleTimers();
       client = agora.createClient({ mode: 'rtc', codec: 'h264' });
+      log('client initialized');
       bindClient();
       const joiningClient = client;
       await joiningClient.join(issued.appId, issued.channel, issued.token, issued.uid);
       if (stopped) { await Promise.resolve().then(() => joiningClient.leave()).catch(() => {}); return; }
+      log('channel joined');
       connection = joiningClient.connectionState || 'CONNECTED';
       for (const peer of joiningClient.remoteUsers || []) {
         if (!isPeer(peer)) continue;
@@ -426,6 +452,7 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
         .map(input => ({ input, track: input.track }));
       if (publishing.length) {
         await joiningClient.publish(publishing.map(item => item.track));
+        log('local media published', { trackCount: publishing.length });
         if (stopped) return;
         for (const { input, track } of publishing) {
           if (input.track === track) input.published = true;
@@ -445,6 +472,7 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
       emit();
     } catch (error) {
       if (stopped) return;
+      log('session startup failed', {}, true);
       stop(denied(error) ? 'This consultation is no longer available to join. Return to your appointments.' :
         'The consultation could not connect. Check your network or devices, then reopen the device check.');
     }
@@ -508,9 +536,15 @@ function createConsultationRtc({ loadSdk, request, mediaDevices, localPlayer, re
     const grant = access?.grant;
     client = access = null;
     releasing = Promise.allSettled([
-      oldClient && Promise.resolve().then(() => oldClient.leave()),
+      oldClient && Promise.resolve().then(() => oldClient.leave()).then(() => log('channel left')).catch(error => {
+        log('channel leave failed', {}, true);
+        throw error;
+      }),
       grant && !completed && releaseGrant(grant),
-    ]);
+    ]).then(results => {
+      log('session cleanup complete');
+      return results;
+    });
     emit();
     return releasing;
   }

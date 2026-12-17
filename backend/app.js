@@ -157,6 +157,7 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
   api.get('/health', (_req, res) => res.json({ status: 'ok' }));
   api.get('/config', (_req, res) => res.json({
     voiceEnabled: config.agora.enabled,
+    rtcLogLevel: config.rtcLogLevel,
     ...(config.agora.enabled && { agentStartupTimeoutMs: config.agora.startupTimeoutMs }),
   }));
   app.use('/api', api);

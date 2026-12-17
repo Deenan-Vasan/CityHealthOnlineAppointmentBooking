@@ -142,11 +142,12 @@ test('consultation UI publishes microphone, limits remote media to the assigned 
     };
     return {};
   } };
+  const agora = { createClient: () => client, createMicrophoneAudioTrack: async () => microphone };
   const context = vm.createContext({
     document, window, Event, navigator: { mediaDevices: { getUserMedia() {} } },
     performance: { now: () => now }, setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
-    CityHealthAgora: { _loadSDK: async () => {} },
-    AgoraRTC: { createClient: () => client, createMicrophoneAudioTrack: async () => microphone },
+    CityHealthAgora: { _loadSDK: async () => agora },
+    CityHealthRtcDiagnostics: { log() {}, network: () => () => {} },
   });
   for (const file of ['consultation-rtc', 'consultation']) {
     vm.runInContext(fs.readFileSync(require.resolve('../js/' + file + '.js'), 'utf8'), context);

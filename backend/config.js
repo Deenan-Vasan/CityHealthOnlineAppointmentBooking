@@ -38,6 +38,9 @@ function loadConfig(env) {
   const port = Number(env.PORT || 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
   const production = env.NODE_ENV === 'production';
+  const rtcLogSetting = env.CITYHEALTH_RTC_LOG_LEVEL;
+  if (rtcLogSetting && !/^[0-4]$/.test(rtcLogSetting)) throw new Error('Invalid RTC log level');
+  const rtcLogLevel = production ? Math.max(3, Number(rtcLogSetting || 3)) : Number(rtcLogSetting || 1);
   const secureCookie = production || env.SESSION_COOKIE_SECURE === 'true';
   if (production && !env.ALLOWED_ORIGINS) throw new Error('Set production origins');
   const origins = (env.ALLOWED_ORIGINS || 'http://localhost:' + port + ',http://127.0.0.1:' + port)
@@ -109,7 +112,7 @@ function loadConfig(env) {
     .some(value => value && (!isPublicHttpsOrigin(value) || !origins.includes(value)))) {
     throw new Error('Notification origins must be authorized public HTTPS origins');
   }
-  return { port, host, secureCookie, production, canonicalOrigin, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON),
+  return { port, host, secureCookie, production, rtcLogLevel, canonicalOrigin, allowedOrigins: new Set(origins), accounts: loadAccounts(env.CITYHEALTH_ACCOUNTS_JSON),
     databasePath: path.resolve(env.CITYHEALTH_DATABASE_PATH || path.join(__dirname, '..', 'data', 'cityhealth.sqlite')), agora,
     scribe: scribeConfig(env, agora), whatsapp, mobile, outboundVoice, reminders };
 }

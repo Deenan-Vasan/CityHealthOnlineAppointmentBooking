@@ -126,7 +126,7 @@ test('CORS rejects other origins and mutations require a JSON intent header', as
   assert.equal(allowed.headers.get('access-control-allow-origin'), origin);
   assert.equal(allowed.headers.get('access-control-allow-credentials'), 'true');
   assert.equal(allowed.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await allowed.json(), { voiceEnabled: true, agentStartupTimeoutMs: 60000 });
+  assert.deepEqual(await allowed.json(), { voiceEnabled: true, agentStartupTimeoutMs: 60000, rtcLogLevel: 3 });
   assert.equal((await request('/api/auth/login', { body: {}, addHeader: false })).status, 415);
   const malformed = await fetch(base + '/api/auth/login', { method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-CityHealth-Request': '1' }, body: '{"password":' });
@@ -353,6 +353,9 @@ test('login is rate limited and voice configuration fails closed', async () => {
   const rtcOnly = loadConfig({ AGORA_APP_ID: '1'.repeat(32), AGORA_APP_CERTIFICATE: '2'.repeat(32) });
   assert.equal(rtcOnly.agora.rtcEnabled, true);
   assert.equal(rtcOnly.agora.enabled, false);
+  assert.equal(loadConfig({ CITYHEALTH_RTC_LOG_LEVEL: '0' }).rtcLogLevel, 0);
+  assert.equal(loadConfig({ NODE_ENV: 'production', ALLOWED_ORIGINS: origin, CITYHEALTH_RTC_LOG_LEVEL: '0' }).rtcLogLevel, 3);
+  assert.throws(() => loadConfig({ CITYHEALTH_RTC_LOG_LEVEL: '5' }), /Invalid RTC log level/);
   assert.throws(() => loadConfig({ NODE_ENV: 'production', ALLOWED_ORIGINS: 'http://localhost:3000' }));
 });
 

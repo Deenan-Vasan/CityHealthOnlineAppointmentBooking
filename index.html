@@ -13,6 +13,7 @@
 
   <!-- Agora RTC Web SDK v4 -->
   <script src="https://download.agora.io/sdk/release/AgoraRTC_N-4.24.3.js"></script>
+  <script src="/js/config.js"></script>
 </head>
 <body>
 
@@ -816,7 +817,6 @@
   </div><!-- /booking-overlay -->
 
   <!-- CityHealth Agora integration (load order matters) -->
-  <script src="/js/config.js"></script>
   <script src="/js/auth.js"></script>
   <script src="/js/mobile.js"></script>
   <script src="/js/time.js"></script>
@@ -995,6 +995,7 @@
         stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:360},facingMode:'user'},audio:false});
         if(!qs('#bookingOverlay.is-open')){stream.getTracks().forEach(function(track){track.stop();});return false;}
         window.CityHealthLocalCameraStream=stream;
+        CityHealthRtcDiagnostics.log('HealthBook AI', 'local camera preview created');
       }
       window.CityHealthCameraEnabled=true;
       stream.getVideoTracks().forEach(function(t){t.enabled=true;});
@@ -1002,7 +1003,7 @@
       qsa('.ch-camera').forEach(function(btn){btn.classList.remove('is-off'); var i=btn.querySelector('i'); if(i) i.className='ti ti-video';});
       return true;
     }catch(err){
-      console.warn('[CityHealth] Camera preview failed.');
+      CityHealthRtcDiagnostics.log('HealthBook AI', 'local camera preview failed', {}, true);
       cameraPreviews().forEach(function(preview){
         preview.classList.remove('has-video');
         preview.classList.add('is-camera-off');
@@ -1015,6 +1016,7 @@
   function setLocalCameraEnabled(enabled){
     var stream=window.CityHealthLocalCameraStream;
     if(stream) stream.getVideoTracks().forEach(function(t){t.enabled=enabled;});
+    if(stream) CityHealthRtcDiagnostics.log('HealthBook AI', 'local camera preview toggled', {enabled: Boolean(enabled)});
     window.CityHealthCameraEnabled=enabled;
     cameraPreviews().forEach(function(preview){
       preview.classList.toggle('is-camera-off', !enabled);
@@ -1029,6 +1031,7 @@
   function stopLocalCameraPreview(){
     var stream=window.CityHealthLocalCameraStream;
     if(stream) stream.getTracks().forEach(function(t){try{t.stop();}catch(e){}});
+    if(stream) CityHealthRtcDiagnostics.log('HealthBook AI', 'local camera preview closed');
     window.CityHealthLocalCameraStream=null;
     window.CityHealthCameraEnabled=false;
     cameraPreviews().forEach(function(preview){

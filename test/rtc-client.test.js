@@ -9,6 +9,8 @@ test('browser RTC joins the server room, renews its scoped token, accepts only a
   const events = new Map();
   const actions = [];
   const requests = [];
+  const sdk = [];
+  const logs = [];
   let failStart = false;
   const grant = {
     roomId: 'room-fixture', appId: 'app-fixture', channel: 'channel-fixture',
@@ -22,11 +24,15 @@ test('browser RTC joins the server room, renews its scoped token, accepts only a
     leave: async () => { actions.push(['leave']); },
   };
   const track = { stop: () => actions.push(['stop track']), close: () => actions.push(['close track']) };
-  const AgoraRTC = { createClient: () => rtc, createMicrophoneAudioTrack: async () => track };
+  const AgoraRTC = { VERSION: '4.24.3', setLogLevel: level => sdk.push(level),
+    disableLogUpload: () => sdk.push('uploads disabled'),
+    createClient: () => { sdk.push('client'); return rtc; }, createMicrophoneAudioTrack: async () => track };
   const sandbox = {
     AgoraRTC, window: {}, document: { querySelector: () => null, querySelectorAll: () => [] },
     TextDecoder, setTimeout, clearTimeout, AbortController,
+    console: { info: (...parts) => logs.push(parts), error: (...parts) => logs.push(parts) },
     fetch: async (path, options) => {
+      if (path === '/api/config') return { ok: true, json: async () => ({ rtcLogLevel: 0 }) };
       const body = JSON.parse(options.body);
       requests.push([path, body]);
       assert.equal(options.headers['X-CityHealth-Request'], '1');
@@ -37,12 +43,14 @@ test('browser RTC joins the server room, renews its scoped token, accepts only a
     },
   };
   const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(require.resolve('../js/config.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(require.resolve('../js/agora.js'), 'utf8'), context);
   const CityHealthAgora = vm.runInContext('CityHealthAgora', context);
   const client = new CityHealthAgora({ SERVER_URL: '', AUDIO: { SAMPLE_RATE: 16000 } });
   const signals = [];
   client.on('ui-signal', signal => signals.push(signal.action));
   assert.equal(await client.start('booking'), true);
+  assert.deepEqual(sdk, [0, 'uploads disabled', 'client']);
   assert.deepEqual(actions[0], ['join', grant.appId, grant.channel, grant.token, grant.uid]);
   assert.deepEqual(requests[0], ['/api/token', { flow: 'booking' }]);
   assert.equal(requests[1][0], '/api/agent/start');
@@ -75,6 +83,10 @@ test('browser RTC joins the server room, renews its scoped token, accepts only a
   assert.match(startupError, /Live voice could not start/);
   assert.deepEqual(requests.at(-1), ['/api/agent/stop', { roomId: grant.roomId }]);
   assert.deepEqual(actions.slice(2), [['stop track'], ['close track'], ['leave']]);
+  assert.deepEqual(sdk, [0, 'uploads disabled', 'client', 'client']);
+  const diagnostics = JSON.stringify(logs);
+  assert.match(diagnostics, /HealthBook AI.*channel joined/);
+  assert.doesNotMatch(diagnostics, /browser-fixture-token|renewed-fixture-token|channel-fixture|room-fixture/);
 });
 
 test('RTC audio keeps one SDK source during delayed publication, avatar fallback, autoplay and reconnect', async t => {

@@ -79,7 +79,7 @@ test('offline CLI bootstrap, real startup, shutdown and restart preserve a booki
         '/CityHealthOnlineAppointmentBooking-main/server.js', '/data/synthetic.sqlite', '/.git/config']) {
         assert.equal((await api(path)).status, 404, path);
       }
-      assert.deepEqual(await (await api('/api/config')).json(), { voiceEnabled: false });
+      assert.deepEqual(await (await api('/api/config')).json(), { voiceEnabled: false, rtcLogLevel: 1 });
 
       const admin = await login('phase9-admin', adminPassword, 'administrator');
       assert.equal((await api('/api/admin/reminders', { cookie: admin })).status, 200);

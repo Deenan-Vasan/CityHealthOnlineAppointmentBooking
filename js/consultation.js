@@ -122,9 +122,12 @@ window.CityHealthConsultation = (() => {
       request: (action, body) => CityHealthAuth.request('/appointments/' + encodeURIComponent(call.appointment.id) + '/scribe' + action, body),
       role: call.role, phase: () => current === call ? call.engine.state().phase : 'ended',
     });
+    const scope = call.role === 'doctor' ? 'Doctor' : 'Patient';
     call.engine = createConsultationRtc({
       onCaption: call.scribe.packet, onActive: call.scribe.setAccess,
-      loadSdk: async () => { await CityHealthAgora._loadSDK(); return AgoraRTC; },
+      loadSdk: () => CityHealthAgora._loadSDK(),
+      log: (event, fields, failed) => CityHealthRtcDiagnostics.log(scope, event, fields, failed),
+      reportNetwork: CityHealthRtcDiagnostics.network(scope),
       request: (...args) => callRequest(call.appointment, ...args),
       mediaDevices: navigator.mediaDevices, role: call.role,
       localPlayer: byId('consultationLocalVideo'), remotePlayer: byId('consultationRemoteVideo'),
