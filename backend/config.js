@@ -104,6 +104,17 @@ function loadConfig(env) {
       reminders.enabled || env.CITYHEALTH_SCRIBE_ENABLED === 'true')) {
     throw new Error('Demo mobile registration requires held WhatsApp delivery and disabled secondary integrations');
   }
+  const automaticStart = env.CITYHEALTH_DEV_WHATSAPP_AUTO_CONFIRM_FROM;
+  if (automaticStart) {
+    const from = Date.parse(automaticStart);
+    if (production || !demo || !whatsapp.enabled || !whatsapp.hold || !whatsapp.dryRun ||
+        mobile.recipients.size !== 1 || !whatsapp.templates.confirmation.definition ||
+        whatsapp.templates.confirmation.language !== 'en' || !Number.isFinite(from) ||
+        new Date(from).toISOString() !== automaticStart) {
+      throw new Error('Automatic confirmation acceptance requires an isolated held demo, one authorized recipient, an English template and a UTC start');
+    }
+    whatsapp.demoConfirmationWindow = { from, until: from + 30 * 60_000 };
+  }
   const liveNotifications = (whatsapp.enabled && !whatsapp.dryRun) || (outboundVoice.enabled && !outboundVoice.dryRun);
   if (production && liveNotifications) {
     throw new Error('Production live delivery requires a mobile ownership verification and privacy workflow');

@@ -111,6 +111,7 @@ function createAppointmentRepository(db, accounts, clock = Date.now) {
       const appointment = find(id);
       prepareConsultation(appointment);
       history(id, user.id, 'booked', null, slot.id);
+      if (voiceProposal?.method === 'voice') accounts.audit(user.id, 'appointment_verbally_confirmed', id);
       return appointment;
     });
   }

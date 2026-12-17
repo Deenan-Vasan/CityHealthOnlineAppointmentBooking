@@ -108,7 +108,8 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     if (!repo.isCurrent(item, appointment) || item.expires_at <= clock()) return 'not_applicable';
     const contact = repo.contact(item.patient_id);
     if (permitsDemoWhatsApp && config.hold) {
-      return repo.demoDestination(contact) && contact.consent_at <= item.created_at ? 'held_for_review' : 'skipped';
+      if (!repo.demoDestination(contact) || contact.consent_at > item.created_at) return 'skipped';
+      return demoConfirmationEligible(item, appointment) && demoWindowHasAttemptAvailable() ? 'queued' : 'held_for_review';
     }
     if (!repo.eligible(contact, item)) return 'skipped';
     if (config.hold) return 'held_for_review';
@@ -225,6 +226,58 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     return { bookingId, state: event.state, providerIdRecorded: Boolean(event.provider_id) };
   }
 
+  function demoWindowHasAttemptAvailable() {
+    const window = config.demoConfirmationWindow;
+    return window && clock() >= window.from && clock() < window.until && !db.get(`SELECT 1
+      FROM whatsapp_attempts a JOIN whatsapp_events e ON e.id=a.event_id
+      WHERE e.kind='confirmation' AND e.created_at>=? AND a.started_at>=? AND a.started_at<?`,
+    window.from, window.from, window.until);
+  }
+
+  function demoConfirmationEligible(item, appointment) {
+    const window = config.demoConfirmationWindow;
+    return Boolean(window && item.kind === 'confirmation' && item.state === 'queued' && item.attempt_count === 0 &&
+      item.created_at >= window.from && item.created_at < window.until && item.due_at <= clock() &&
+      item.expires_at > clock() && repo.isCurrent(item, appointment) && appointment.startsAt > clock() &&
+      db.get(`SELECT 1 FROM audit_events WHERE event='appointment_verbally_confirmed'
+        AND subject_id=? AND actor_id=? AND occurred_at>=?`, item.appointment_id, item.patient_id, window.from));
+  }
+
+  async function tickDemoConfirmation() {
+    if (!demoWindowHasAttemptAvailable()) return;
+    const { from, until } = config.demoConfirmationWindow;
+    const candidates = db.all(`SELECT e.* FROM whatsapp_events e
+      JOIN appointments a ON a.id=e.appointment_id AND a.status='scheduled' AND a.slot_id=e.slot_id
+      JOIN whatsapp_contacts c ON c.patient_id=e.patient_id AND c.mobile_synthetic=1 AND c.phone_hash=c.mobile_hash
+      WHERE e.kind='confirmation' AND e.state='queued' AND e.attempt_count=0 AND e.created_at>=? AND e.created_at<?
+        AND a.starts_at>? AND e.expires_at>? AND c.consent_at<=e.created_at
+        AND EXISTS (SELECT 1 FROM audit_events x WHERE x.event='appointment_verbally_confirmed'
+          AND x.subject_id=e.appointment_id AND x.actor_id=e.patient_id AND x.occurred_at>=?)
+      ORDER BY e.id`, from, until, clock(), clock(), from);
+    const ready = candidates.find(item => repo.demoDestination(repo.contact(item.patient_id)));
+    if (!ready) return;
+    if (!registry || clock() - checked >= 60000) {
+      try { registry = await vobiz.list(); checked = clock(); }
+      catch {
+        providerPause = clock() + 60000;
+        logger.warn('CityHealth WhatsApp template lookup failed.');
+        return;
+      }
+    }
+    const attempt = db.transaction(() => {
+      const item = repo.event(ready.id);
+      if (!demoWindowHasAttemptAvailable() || !item || !demoConfirmationEligible(item, appointments.find(item.appointment_id))) return null;
+      let reviewed;
+      try { reviewed = reviewedConfirmation(item.appointment_id, registry, false); }
+      catch (error) {
+        if (error.status !== 409 && !(error instanceof VobizError)) throw error;
+        return null;
+      }
+      return { ...repo.startAttempt(item, reviewed.contact, []), expires: item.expires_at, payload: reviewed.payload };
+    });
+    if (attempt) await deliver(attempt, false);
+  }
+
   function retryTime(header, number) {
     const raw = /^\d+$/.test(header || '') ? Number(header) * 1000 : Date.parse(header) - clock();
     return clock() + Math.max(30000 * 2 ** (number - 1), Number.isFinite(raw) ? raw : 0);
@@ -286,7 +339,11 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
         repo.maintenance();
         maintained = clock();
       }
-      if (!config.enabled || config.hold || providerPause > clock()) return;
+      if (!config.enabled || providerPause > clock()) return;
+      if (config.hold) {
+        if (permitsDemoWhatsApp && config.demoConfirmationWindow) await tickDemoConfirmation();
+        return;
+      }
       const allowScheduled = !scheduling || scheduling.liveDispatch();
       const queue = db.all(`SELECT e.id FROM whatsapp_events e WHERE e.state='queued' AND e.due_at<=? AND e.expires_at>?
         AND (?=1 OR NOT EXISTS (SELECT 1 FROM reminder_jobs j WHERE j.whatsapp_id=e.id)) ORDER BY e.due_at,e.id LIMIT 15`,

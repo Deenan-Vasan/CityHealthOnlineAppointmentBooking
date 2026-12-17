@@ -124,7 +124,8 @@ function createVobiz(config, transport = fetch) {
   function send(to, template) {
     if (!phonePattern.test(to) || template.category !== 'utility') throw new VobizError(400);
     return request('/Message/', 'POST', {
-      channel_id: config.channel, to, type: 'template', template,
+      channel_id: config.channel, to, type: 'template',
+      template: { name: template.name, language: template.language, components: template.components },
     }, true);
   }
   return { list, sync, send };

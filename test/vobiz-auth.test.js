@@ -105,7 +105,7 @@ test('SA_ confirmation posts six positional parameters and keeps only safe rejec
       Accept:'application/json', 'Content-Type':'application/json' });
     assert.equal(init.method,'POST');
     assert.deepEqual(JSON.parse(init.body), { channel_id:channel, to, type:'template', template:{
-      name:'cityhealth_appointment_confirmation', language:{code:'en'}, category:'utility',
+      name:'cityhealth_appointment_confirmation', language:{code:'en'},
       components:[{type:calls === 3 ? 'BODY' : 'body',parameters:['Synthetic Patient',appointment.id,'Synthetic Doctor','17 Dec 2026',
         '15:00 GMT+5:30','Online consultation'].map(text=>({type:'text',text}))}],
     } });
@@ -139,4 +139,56 @@ test('SA_ confirmation posts six positional parameters and keeps only safe rejec
   assert.equal(calls,3);
   await assert.rejects(async()=>client.send(to.slice(1),payload), {status:400});
   assert.equal(calls,3);
+});
+
+test('all seven reviewed Utility templates retain their positional values and omit category on the wire', async () => {
+  const { makeTemplate, templateSpec } = require('../backend/services/vobiz');
+  const reviewed = require('../.env.whatsapp-template-review.json').templates;
+  const definitions = Object.fromEntries(Object.entries(reviewed).map(([name, row]) => [name, row.definition]));
+  const locale = Object.fromEntries(Object.keys(reviewed).map(name =>
+    ['VOBIZ_TEMPLATE_' + name.slice('cityhealth_'.length).toUpperCase() + '_LANGUAGE', 'en']));
+  const configEnv = { ...env, ...locale, VOBIZ_AUTH_ID: 'SA_Fixture123',
+    CITYHEALTH_WHATSAPP_TEMPLATE_DEFINITIONS: JSON.stringify(definitions) };
+  const config = whatsappConfig(configEnv);
+  const withoutDashboard = whatsappConfig({ ...configEnv, CITYHEALTH_WHATSAPP_ENABLED:'false',
+    CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN:undefined });
+  const appointment = { patientName:'Synthetic Patient', id:'CH-000000000000000000', doctorName:'Synthetic Doctor',
+    startsAt:Date.parse('2026-12-17T09:30:00Z'), mrn:'MRN-private', summary:'Private clinical details' };
+  const context = { previousStartsAt:Date.parse('2026-12-16T09:00:00Z'),
+    previousConsultationStartsAt:Date.parse('2026-12-14T09:00:00Z'),
+    consultationStartsAt:Date.parse('2026-12-15T09:00:00Z'), consultationReference:'Synthetic consultation reference' };
+  const common = [appointment.patientName, appointment.id, appointment.doctorName];
+  const schedule = ['17 Dec 2026', '15:00 GMT+5:30'];
+  const online = 'Online consultation';
+  const expected = {
+    confirmation:[...common,...schedule,online],
+    reminder:[...common,...schedule,online],
+    join:[...common,...schedule,config.dashboardUrl],
+    rescheduled:[...common,'16 Dec 2026','14:30 GMT+5:30',...schedule,online],
+    cancelled:[...common,...schedule,online],
+    summary:[...common,'15 Dec 2026',context.consultationReference,config.dashboardUrl],
+    followup:[...common,...schedule,online,'14 Dec 2026'],
+  };
+  const sent = [];
+  const vobiz = createVobiz(config, async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return Response.json({id:'synthetic',status:'pending'}, {status:201});
+  });
+  for (const [kind, template] of Object.entries(config.templates)) {
+    const definition = definitions[template.name];
+    const registry = [{ name:template.name, language:'en', status:'approved', category:'UTILITY',
+      waba_id:config.waba, channel_id:config.channel, components:[
+        {type:'BODY',text:definition.body}, {type:'HEADER',format:'TEXT',text:definition.header},
+      ] }];
+    assert.equal(templateSpec(config,template,registry),template.definition);
+    if (['join','summary'].includes(kind)) assert.equal(templateSpec(withoutDashboard,withoutDashboard.templates[kind],registry),null);
+    const payload = makeTemplate(config,template,template.definition,appointment,{},'Asia/Kolkata',context);
+    assert.equal(payload.category,'utility');
+    await vobiz.send('+12025550255',payload);
+    assert.deepEqual(sent.at(-1), { channel_id:channel, to:'+12025550255', type:'template', template:{
+      name:template.name,language:{code:'en'},components:[{type:'body',parameters:expected[kind].map(text=>({type:'text',text}))}],
+    } });
+  }
+  assert.equal(sent.length,7);
+  assert.doesNotMatch(JSON.stringify(sent),/MRN-private|Private clinical details/);
 });

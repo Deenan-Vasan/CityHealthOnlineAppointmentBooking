@@ -61,7 +61,7 @@ function createVoiceBooking({ appointments, prepareConsultation, agent, notifica
     } catch { return false; }
   }
 
-  async function confirm(room, user, proposalId) {
+  async function confirm(room, user, proposalId, method) {
     const previous = appointments.voiceBooking(user, proposalId);
     if (previous) return { ...result(previous), announced: false,
       announcementPending: room.completedProposalId === proposalId && room.bookingAnnounced === undefined };
@@ -71,7 +71,7 @@ function createVoiceBooking({ appointments, prepareConsultation, agent, notifica
     room.proposal = null;
     let appointment;
     try {
-      appointment = appointments.reserve(user, proposal.slotId, prepareConsultation, null, proposal);
+      appointment = appointments.reserve(user, proposal.slotId, prepareConsultation, null, { ...proposal, method });
     } catch (error) {
       appointment = appointments.voiceBooking(user, proposalId);
       if (!appointment) {

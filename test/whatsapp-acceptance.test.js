@@ -308,3 +308,80 @@ test('held retry preserves the rejection, requires a retry-specific approval and
   await f.wa.tick();
   assert.equal(f.sends.length,4);
 });
+
+test('automatic demo window claims one fresh verbal confirmation and leaves other bookings held', async t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cityhealth-automatic-confirmation-'));
+  t.after(() => fs.rmSync(folder, {recursive:true,force:true}));
+  const outbox = path.join(folder,'codes');
+  fs.mkdirSync(outbox,{mode:0o700});
+  const filename = path.join(folder,'synthetic-mobile.sqlite');
+  const recipient = '+12025550255';
+  const starts = Date.UTC(2030,5,5,8,30);
+  const from = starts - 30000;
+  const env = { CITYHEALTH_DATABASE_PATH:filename, CITYHEALTH_MOBILE_VERIFICATION:'demo',
+    CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX:outbox, CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS:recipient,
+    CITYHEALTH_DEV_WHATSAPP_HOLD:'true', CITYHEALTH_SCRIBE_ENABLED:'false',
+    CITYHEALTH_DEV_WHATSAPP_AUTO_CONFIRM_FROM:new Date(from).toISOString(), VOBIZ_TEMPLATE_APPOINTMENT_CONFIRMATION_LANGUAGE:'en' };
+  const name = 'cityhealth_appointment_confirmation';
+  const definition = {body:'Booking {{1}}.',parameters:['bookingId']};
+  const f = await fixture(t,{filename,env,starts,extraTemplates:{[name]:definition}});
+  const { registry } = require('../scripts/phase6-fixture');
+  const { randomUUID } = require('node:crypto');
+  f.setRegistry(registry('approved',{[name]:definition}).map(row=>({...row,language:'en'})));
+  const policy = await f.request('/auth/mobile',null);
+  const password = 'Synthetic automatic acceptance password';
+  await f.request('/auth/register',null,{name:'Synthetic Patient',mobile:recipient,password,confirmPassword:password,
+    terms:true,termsVersion:policy.termsVersion},201);
+  const cookie=await f.request('/auth/login',null,{username:recipient,password});
+  const {user}=await f.request('/auth/session',cookie);
+  const consent = optedIn => f.request('/patients/me/contact/consent',cookie,
+    { channel:'whatsapp', optedIn, policy:policy.whatsappPolicy });
+  await consent(true);
+  let offset=0;
+  function book(method) {
+    const at=starts+(++offset)*1800000;
+    f.store.appointments.addSlots(null,f.actors.doctor,[at]);
+    const [slot]=f.store.appointments.available(f.actors.doctor,at,at+1);
+    return f.store.appointments.reserve(user,slot.id,()=>{},null,{id:randomUUID(),doctorId:f.actors.doctor,startsAt:at,method});
+  }
+  const older=book('voice');
+  await f.wa.tick();
+  assert.equal(f.sends.length,0);
+  f.advance(31000);
+  book('button');
+  await f.wa.tick();
+  assert.equal(f.sends.length,0);
+  const withdrawn=book('voice');
+  await consent(false);
+  await f.wa.tick();
+  assert.equal(f.sends.length,0);
+  assert.equal(f.eventFor(withdrawn.id,'confirmation').state,'skipped');
+  f.advance(1000);
+  await consent(true);
+  const button=book('button');
+  const fresh=book('voice');
+  const additional=book('voice');
+  await Promise.all([f.wa.tick(), f.wa.tick()]);
+  await f.wa.tick();
+  assert.equal(f.sends.length,1);
+  assert.equal(f.sends[0].to,recipient);
+  assert.equal(f.sends[0].template.components[0].parameters[0].text,fresh.id);
+  assert.equal(f.eventFor(fresh.id,'confirmation').state,'accepted');
+  assert.equal(f.eventFor(fresh.id,'confirmation').attempt_count,1);
+  assert.equal(f.eventFor(additional.id,'confirmation').state,'queued');
+  assert.equal(f.eventFor(button.id,'confirmation').state,'queued');
+  assert.equal(f.eventFor(older.id,'confirmation').state,'skipped');
+  await f.webhook({status:{id:'wamid.unrelated-diagnostic',recipient_id:recipient.slice(1),status:'read'}});
+  assert.equal(f.eventFor(fresh.id,'confirmation').state,'accepted');
+  const eventId=randomUUID();
+  const receipt = status => ({status:{recipient_id:recipient.slice(1),status}, eventId});
+  assert.equal(await f.webhook(receipt('sent')),200);
+  assert.equal(f.eventFor(fresh.id,'confirmation').state,'sent');
+  assert.equal(await f.webhook(receipt('read')),200);
+  assert.equal(f.eventFor(fresh.id,'confirmation').state,'sent');
+  for (const status of ['delivered','read']) {
+    assert.equal(await f.webhook({status:{recipient_id:recipient.slice(1),status}}),200);
+    assert.equal(f.eventFor(fresh.id,'confirmation').state,status);
+  }
+  assert.equal(f.sends.length,1);
+});

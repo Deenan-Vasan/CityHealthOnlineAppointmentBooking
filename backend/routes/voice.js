@@ -162,7 +162,7 @@ function voiceRoutes({ rtc, agent, appointments, notifications, prepareConsultat
       throw new HttpError(400, 'Explicit appointment confirmation is required.');
     }
     try {
-      res.json(await voiceBooking.confirm(room, req.session.user, checkedProposalId(proposalId)));
+      res.json(await voiceBooking.confirm(room, req.session.user, checkedProposalId(proposalId), method));
     } catch (error) {
       if (error.status !== 409) throw error;
       res.status(409).json({ error: error.message, timeZone: room.timeZone,

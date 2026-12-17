@@ -105,7 +105,7 @@ test('approved template sends map reviewed fields and preserve accepted status i
   assert.equal(body.to, phone);
   assert.equal(body.template.name, 'cityhealth_appointment_confirmation');
   assert.deepEqual(body.template.language, { code: 'en_US' });
-  assert.equal(body.template.category, 'utility');
+  assert.equal(Object.hasOwn(body.template, 'category'), false);
   assert.equal(body.template.components[0].parameters[0].text, booking.id);
   assert.equal(body.template.components[0].parameters[1].text, booking.doctorName);
   assert.equal(body.template.components[0].parameters[4].text, 'https://appointments.cityhealth-fixtures.com/dashboard');
