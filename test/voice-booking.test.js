@@ -8,7 +8,8 @@ const { loadConfig } = require('../backend/config');
 const { createStore } = require('../backend/db/store');
 const { hashPassword } = require('../backend/services/auth');
 
-test('voice reviews bind consent to one current slot and announce only durable reservations', async t => {
+test('voice reviews bind consent to one current slot and return the durable reservation before speech completes',
+  { timeout: 20000 }, async t => {
   let now = Date.parse('2026-12-15T08:00:00Z');
   const password = 'synthetic voice test password';
   const hash = await hashPassword(password);
@@ -142,15 +143,18 @@ test('voice reviews bind consent to one current slot and announce only durable r
   const final = await review('doctor-a', slotsA[1], 2);
   const wait = new Promise(resolve => { releaseAnnouncement = resolve; });
   const started = new Promise(resolve => { blockedAnnouncement = { started: resolve, wait }; });
-  const original = confirm(final.id);
-  await Promise.race([started, original.then(response => {
-    assert.fail('Confirmation returned before announcing. HTTP ' + response.status);
-  })]);
+  const original = await confirm(final.id);
+  assert.equal(original.status, 200);
+  const originalResult = await original.json();
+  assert.equal(originalResult.announced, false);
+  assert.equal(originalResult.announcementPending, true);
+  await started;
   try {
     const duplicate = await confirm(final.id, patient, 'button');
     assert.equal(duplicate.status, 200);
     const { appointment, announced } = await duplicate.json();
     assert.equal(announced, false);
+    assert.deepEqual(originalResult.appointment, appointment);
     assert.equal(appointment.startsAt, at + 1800000);
     assert.match(appointment.id, /^CH-[0-9A-F]{18}$/);
     assert.equal(count(), 1);
@@ -164,8 +168,9 @@ test('voice reviews bind consent to one current slot and announce only durable r
     assert.deepEqual(await (await send('/agent/booking-reconcile', patient, { roomId, proposalId: final.id })).json(),
       { ...recovered, announced: false, announcementPending: true });
   } finally { releaseAnnouncement(); }
-  assert.equal((await (await original).json()).announced, true);
-  assert.equal(speech.filter(text => text.startsWith(agreed)).length, 1);
+  const spoken = speech.filter(text => text.startsWith(agreed));
+  assert.equal(spoken.length, 1);
+  assert.ok(spoken[0].includes(originalResult.appointment.id.replace('-', ' ').split('').join(' ')));
   assert.equal((await send('/agent/booking-review', patient, {
     roomId, doctorId: 'doctor-a', slotId: slotsA[0].id,
     startsAt: new Date(slotsA[0].startsAt).toISOString(), availabilityVersion: 2,

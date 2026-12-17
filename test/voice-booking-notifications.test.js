@@ -36,11 +36,16 @@ async function fixture(t, options = {}) {
     const proposal = { id: randomUUID(), doctorId: f.actors.doctor, slotId: slot.id, startsAt, ready: true,
       expiresAt: f.clock() + 120000, timeZone: 'Asia/Kolkata', availabilityVersion: 1 };
     const room = { proposal, timeZone: proposal.timeZone, schedule: { version: 1 } };
-    const result = await service.confirm(room, patient, proposal.id);
-    assert.equal(result.announced, true);
+    const result = await service.confirm(room, patient, proposal.id, 'voice');
+    assert.equal(result.announced, false);
+    assert.equal(result.announcementPending, true);
+    assert.equal(speeches.length, 0);
     assert.equal(f.eventFor(result.appointment.id, 'confirmation').state, 'queued');
-    const duplicate = await service.confirm(room, patient, proposal.id);
+    const duplicate = await service.confirm(room, patient, proposal.id, 'voice');
     assert.equal(duplicate.announced, false);
+    assert.equal(duplicate.announcementPending, true);
+    assert.equal(duplicate.appointment.id, result.appointment.id);
+    assert.equal(await room.bookingAnnouncement, true);
     assert.equal(speeches.length, 1);
     assert.equal(db.get("SELECT count(*) AS n FROM whatsapp_events WHERE appointment_id=? AND kind='confirmation'",
       result.appointment.id).n, 1);

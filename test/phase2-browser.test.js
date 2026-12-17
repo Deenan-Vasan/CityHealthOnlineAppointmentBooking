@@ -187,28 +187,71 @@ test('the scripted booking calendar can highlight a slot beyond tomorrow', () =>
   assert.match(selected.textContent, /3:30 PM selected/);
 });
 
-test('a voice tool decision must match the pending proposal and a new standalone confirmation command', () => {
+test('the current review confirms on fresh standalone speech even when the model only published an earlier signal', () => {
   const decisions = [];
   const document = { addEventListener() {} };
   const context = vm.createContext({ document, window: {}, decisions });
   vm.runInContext(fs.readFileSync(require.resolve('../js/booking.js'), 'utf8'), context);
   vm.runInContext(`
     confirmVoiceReview = (...args) => decisions.push(args);
-    voiceReview = { id: 'current-proposal', turnsAtReview: 5 };
+    currentBookingSignal = signal => signal.availability_version === 2;
+    voiceReview = { id: 'current-proposal', turnsAtReview: 5, availabilityVersion: 2 };
     const signal = { type: 'ui_signal', action: 'booking_confirm', proposal_id: 'current-proposal' };
-    voiceUserTurns = 6;
-    lastVoiceCommand = voiceConfirmationCommand('No, do not confirm this appointment.');
-    handleUISignal(signal);
-    lastVoiceCommand = voiceConfirmationCommand('Yes, but change the time.');
-    handleUISignal(signal);
-    lastVoiceCommand = voiceConfirmationCommand('Confirm this appointment.');
-    handleUISignal({ ...signal, proposal_id: 'old-proposal' });
     voiceUserTurns = 5;
+    confirmFromFinalTranscript('No, do not confirm this appointment.', 5);
     handleUISignal(signal);
-    voiceUserTurns = 6;
-    handleUISignal(signal);
+    confirmFromFinalTranscript('Yes, but change the time.', 6);
+    confirmFromFinalTranscript('Confirm this appointment.', 5);
+    voiceReview.availabilityVersion = 1;
+    confirmFromFinalTranscript('Confirm this appointment.', 7);
+    voiceReview.availabilityVersion = 2;
+    confirmFromFinalTranscript('Confirm this appointment.', 8);
+    confirmFromFinalTranscript('Confirm this appointment.', 8);
   `, context);
   assert.deepEqual(JSON.parse(JSON.stringify(decisions)), [['voice', 'confirm this appointment']]);
+});
+
+test('the booking screen recovers a committed confirmation after losing the initial response', async () => {
+  const elements = new Map();
+  const document = {
+    addEventListener() {},
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, { hidden: true });
+      return elements.get(id);
+    },
+  };
+  const window = new EventTarget();
+  const actions = [];
+  window.addEventListener('cityhealth-appointments-changed', () => actions.push('dashboards updated'));
+  const context = vm.createContext({ document, window, Event, actions });
+  vm.runInContext(fs.readFileSync(require.resolve('../js/booking.js'), 'utf8'), context);
+  await vm.runInContext(`(async () => {
+    flowRunning = true;
+    currentStep = 4;
+    currentBookingSignal = () => true;
+    voiceReview = { id: 'proposal', availabilityVersion: 2, timeZone: 'Asia/Kolkata' };
+    const committed = { id: 'CH-000000000000000001', status: 'scheduled' };
+    const notifications = { confirmation: 'failed' };
+    bookingAgent = {
+      async bookingConfirm(id) { actions.push(['confirm', id]); throw new Error('Response lost'); },
+      async bookingReconcile(id) {
+        actions.push(['reconcile', id, currentStep]);
+        return { appointment: committed, notifications, announcementPending: true };
+      },
+    };
+    goToStep = step => { currentStep = step; actions.push(['step', step]); };
+    renderVoiceDetails = (_target, appointment) => actions.push(['booking', appointment.id]);
+    renderVoiceNotifications = status => actions.push(['notification', status.confirmation]);
+    refreshVoiceNotifications = () => {};
+    setAgentText = () => {};
+    finishVoiceBooking = () => {};
+    await confirmVoiceReview('voice', 'confirm this appointment');
+  })()`, context);
+  assert.deepEqual(JSON.parse(JSON.stringify(actions)), [
+    ['confirm', 'proposal'], ['reconcile', 'proposal', 4], 'dashboards updated',
+    ['step', 5], ['booking', 'CH-000000000000000001'], ['notification', 'failed'],
+  ]);
+  assert.equal(elements.get('s5VoiceCard').hidden, false);
 });
 
 test('the live calendar groups the backend slots and discards a superseded availability response', async () => {

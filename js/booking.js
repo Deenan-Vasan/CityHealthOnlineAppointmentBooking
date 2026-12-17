@@ -530,15 +530,9 @@ async function startBookingAgent() {
   bookingAgent.on('user-transcript', ({ text, final, turnId }) => {
     if (!flowRunning || bookingAgent !== agent || bookedByVoice) return;
     setUserText(currentStep, text, { log: !!final });
-    if (!final) {
-      if (turnId == null || turnId !== lastVoiceTurnId) lastVoiceCommand = undefined;
-      setScreenState(currentStep, 'thinking');
-    }
+    if (!final) setScreenState(currentStep, 'thinking');
     if (final) {
-      if (turnId == null || turnId !== lastVoiceTurnId) voiceUserTurns++;
-      lastVoiceTurnId = turnId;
-      lastVoiceCommand = voiceConfirmationCommand(text);
-      onUserTurnComplete(text);
+      if (!confirmFromFinalTranscript(text, turnId)) onUserTurnComplete(text);
     }
   });
 
@@ -605,12 +599,6 @@ function handleUISignal(signal) {
     case 'booking_proposal':
       if (currentBookingSignal(signal) && typeof signal.doctor_id === 'string' && typeof signal.slot_id === 'string') {
         void openLiveBookingProposal(signal);
-      }
-      break;
-
-    case 'booking_confirm':
-      if (voiceReview?.id === signal.proposal_id && voiceUserTurns > voiceReview.turnsAtReview && lastVoiceCommand) {
-        void confirmVoiceReview('voice', lastVoiceCommand);
       }
       break;
 
@@ -1000,7 +988,6 @@ let confirmedVoiceAppointment = null;
 let bookedByVoice = false;
 let voiceUserTurns = 0;
 let lastVoiceTurnId;
-let lastVoiceCommand;
 const slotRows = { morning: 's4MorningSlots', afternoon: 's4AfternoonSlots', evening: 's4EveningSlots' };
 let currentDoctorSlots = { morning: ['10:00 AM','10:30 AM','11:00 AM'], evening: ['5:00 PM','5:30 PM'] };
 
@@ -1078,6 +1065,20 @@ async function discardVoiceReview() {
 function voiceConfirmationCommand(text) {
   const words = text.trim().toLowerCase().replace(/[.!?]+$/, '').replace(/\s+/g, ' ');
   return words === 'confirm this appointment' ? words : undefined;
+}
+
+function confirmFromFinalTranscript(text, turnId) {
+  const id = Number(turnId);
+  const previous = Number(lastVoiceTurnId);
+  if (turnId != null && (String(turnId) === String(lastVoiceTurnId) ||
+      (Number.isSafeInteger(id) && Number.isSafeInteger(previous) && id < previous))) return false;
+  if (turnId != null) lastVoiceTurnId = turnId;
+  voiceUserTurns++;
+  const command = voiceConfirmationCommand(text);
+  if (!command || !voiceReview || voiceUserTurns <= voiceReview.turnsAtReview || voiceConfirming) return false;
+  if (!currentBookingSignal({ availability_version: voiceReview.availabilityVersion })) return false;
+  void confirmVoiceReview('voice', command);
+  return true;
 }
 
 async function confirmVoiceReview(method, command) {
@@ -1191,6 +1192,7 @@ async function finishVoiceBooking(agent, announced, speech) {
       heard = true;
     }
     const quiet = Date.now() - lastAudio;
+    if (!heard && Date.now() - start >= 15000) break;
     if (speech.ended && heard && quiet >= 1800) break;
     if (heard && Date.now() - start >= 30000 && quiet >= 5000) break;
     await new Promise(resolve => setTimeout(resolve, 200));
@@ -1887,7 +1889,6 @@ function resetBookingScreens() {
   bookedByVoice = false;
   voiceUserTurns = 0;
   lastVoiceTurnId = undefined;
-  lastVoiceCommand = undefined;
   const reviewCard = document.getElementById('voiceBookingReview');
   const voiceCard = document.getElementById('s5VoiceCard');
   if (reviewCard) reviewCard.hidden = true;

@@ -283,11 +283,10 @@ function createAgentService({ config, rtc, transport = fetch, clock, appointment
     const messages = systemMessages(room.flow, room.schedule);
     messages.push({ role: 'system', content:
       'The server is reading the exact current appointment review. Pending proposal ID: ' + id +
-      '. Only after the patient says the dedicated words "Confirm this appointment" as a standalone command, send ' +
-      JSON.stringify({ type: 'ui_signal', action: 'booking_confirm', proposal_id: id }) +
-      ' through _publish_message. For a decline or requested change, send ' +
+      '. The application handles the dedicated standalone words "Confirm this appointment" directly. Wait for the server to read the result. ' +
+      'If asked about the status before the server speaks, direct the patient to the review card. For a decline or requested change, send ' +
       JSON.stringify({ type: 'ui_signal', action: 'booking_decline', proposal_id: id }) +
-      ' before continuing. Do not accept a bare yes or a sentence that mentions the command. These signals are silent. The server will speak the actual booking outcome. ' +
+      ' through _publish_message before continuing. A bare yes or a sentence that mentions the command leaves the review awaiting confirmation. ' +
       'Do not pronounce the proposal ID or announce the booking outcome or any notification status yourself.' });
     await request('update', '/agents/' + room.agentId + '/update', {
       method: 'POST', payload: { properties: { token: rtc.sign(room, 'agent'), llm: { system_messages: messages } } },

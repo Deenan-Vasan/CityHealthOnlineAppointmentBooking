@@ -1,6 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const { setImmediate: nextTurn } = require('node:timers/promises');
 const { HttpError } = require('../middleware/security');
 const { notificationAnnouncement } = require('./booking-notifications');
 const { localClock } = require('./booking-time');
@@ -90,11 +91,14 @@ function createVoiceBooking({ appointments, prepareConsultation, agent, notifica
     }
     room.completedProposalId = proposalId;
     const booking = result(appointment, true);
-    room.bookingAnnouncement = announce(room, 'Your appointment is confirmed with ' + describe(appointment, proposal.timeZone) +
+    const text = 'Your appointment is confirmed with ' + describe(appointment, proposal.timeZone) +
       '. Your booking ID is ' + appointment.id.replace('-', ' ').split('').join(' ') + '. ' +
-      notificationAnnouncement(booking.notifications, appointment.startsAt));
-    room.bookingAnnounced = await room.bookingAnnouncement;
-    return { ...booking, announced: room.bookingAnnounced };
+      notificationAnnouncement(booking.notifications, appointment.startsAt);
+    room.bookingAnnouncement = nextTurn().then(async () => {
+      room.bookingAnnounced = await announce(room, text);
+      return room.bookingAnnounced;
+    });
+    return { ...booking, announced: false, announcementPending: true };
   }
 
   function result(appointment, plan = false) {
