@@ -22,8 +22,12 @@ const templates = { cityhealth_appointment_confirmation: definition, cityhealth_
 function registry(approved = 'approved', definitions = templates) {
   return Object.entries(definitions).map(([name, item]) => ({
     name, language: 'en_US', status: approved, category: 'UTILITY', channel_id: channel, waba_id: waba,
-    components: [{ type: 'BODY', text: item.body }, ...(item.buttons ? [{ type: 'BUTTONS',
-      buttons: ['Confirm Attendance', 'Reschedule', 'Cancel Appointment'].map(text => ({ type: 'QUICK_REPLY', text })) }] : [])],
+    components: [
+      ...(item.header ? [{ type: 'HEADER', format: 'TEXT', text: item.header }] : []),
+      { type: 'BODY', text: item.body },
+      ...(item.buttons?.length ? [{ type: 'BUTTONS',
+        buttons: ['Confirm Attendance', 'Reschedule', 'Cancel Appointment'].map(text => ({ type: 'QUICK_REPLY', text })) }] : []),
+    ],
   }));
 }
 

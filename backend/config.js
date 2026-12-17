@@ -104,17 +104,20 @@ function loadConfig(env) {
       reminders.enabled || env.CITYHEALTH_SCRIBE_ENABLED === 'true')) {
     throw new Error('Demo mobile registration requires held WhatsApp delivery and disabled secondary integrations');
   }
-  const automaticStart = env.CITYHEALTH_DEV_WHATSAPP_AUTO_CONFIRM_FROM;
+  const automaticStart = env.CITYHEALTH_DEV_WHATSAPP_TRANSACTIONAL_FROM;
   if (automaticStart) {
     const from = Date.parse(automaticStart);
-    if (production || !demo || !whatsapp.enabled || !whatsapp.hold || !whatsapp.dryRun ||
-        mobile.recipients.size !== 1 || !whatsapp.templates.confirmation.definition ||
-        whatsapp.templates.confirmation.language !== 'en' || !Number.isFinite(from) ||
+    const limit = Number(env.CITYHEALTH_DEV_WHATSAPP_TRANSACTIONAL_LIMIT || 3);
+    const minutes = Number(env.CITYHEALTH_DEV_WHATSAPP_TRANSACTIONAL_MINUTES || 30);
+    if (production || port !== 3002 || !demo || !whatsapp.enabled || !whatsapp.hold || !whatsapp.dryRun ||
+        mobile.recipients.size !== 1 || !Number.isInteger(limit) || limit < 1 || limit > 10 ||
+        !Number.isInteger(minutes) || minutes < 1 || minutes > 60 || !Number.isFinite(from) ||
         new Date(from).toISOString() !== automaticStart) {
-      throw new Error('Automatic confirmation acceptance requires an isolated held demo, one authorized recipient, an English template and a UTC start');
+      throw new Error('Transactional WhatsApp acceptance requires the isolated held demo on port 3002, one recipient, and a bounded UTC window');
     }
-    whatsapp.demoConfirmationWindow = { from, until: from + 30 * 60_000 };
+    whatsapp.demoTransactionWindow = { from, until: from + minutes * 60_000, limit };
   }
+  whatsapp.demoTransactionStop = env.CITYHEALTH_DEV_WHATSAPP_TRANSACTIONAL_STOP === 'true';
   const liveNotifications = (whatsapp.enabled && !whatsapp.dryRun) || (outboundVoice.enabled && !outboundVoice.dryRun);
   if (production && liveNotifications) {
     throw new Error('Production live delivery requires a mobile ownership verification and privacy workflow');

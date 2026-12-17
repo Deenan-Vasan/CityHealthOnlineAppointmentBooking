@@ -338,3 +338,86 @@ test('expired jobs do not replay as a backlog after the scheduler was disabled o
   assert.equal(f.eventFor(f.appointment.id, 'reminder'), undefined);
   assert.equal(f.calls.length + f.sends.length, 0);
 });
+
+test('reviewed scheduled and summary templates send at their own triggers with signed patient history', async t => {
+  const reviewed = require('../.env.whatsapp-template-review.json').templates;
+  const names = ['appointment_reminder','consultation_join','consultation_summary','followup_reminder'];
+  const extraTemplates = Object.fromEntries(names.map(name => ['cityhealth_'+name,reviewed['cityhealth_'+name].definition]));
+  const language = Object.fromEntries(names.map(name => ['VOBIZ_TEMPLATE_'+name.toUpperCase()+'_LANGUAGE','en']));
+  const f = await reminderFixture(t,{extraTemplates,env:{...language,CITYHEALTH_REMINDERS_DRY_RUN:'false'}});
+  const {registry,phone}=require('../scripts/phase6-fixture');
+  f.setRegistry(registry('approved',extraTemplates).map(row=>({...row,language:'en'})));
+  await f.verify();
+  const count = name => f.sends.filter(payload=>payload.template.name==='cityhealth_'+name).length;
+  async function verifySend(name, id, values) {
+    const index=f.sends.findIndex(payload=>payload.template.name==='cityhealth_'+name);
+    assert.ok(index>=0);
+    const payload=f.sends[index];
+    assert.equal(payload.to,phone);
+    assert.ok(!Object.hasOwn(payload,'waba_id')&&!Object.hasOwn(payload.template,'category'));
+    assert.deepEqual(payload.template.language,{code:'en'});
+    assert.deepEqual(payload.template.components,[{type:'body',parameters:values.map(text=>({type:'text',text}))}]);
+    assert.doesNotMatch(JSON.stringify(payload),/fixture-private-clinical|MRN-/);
+    const kind={appointment_reminder:'reminder',consultation_join:'join',consultation_summary:'summary',followup_reminder:'followup'}[name];
+    const event = f.eventFor(id,kind);
+    assert.equal(event.state,'accepted');
+    assert.equal(event.attempt_count,1);
+    assert.equal(event.provider_id,'vobiz-'+(index+1));
+    for(const status of ['sent','delivered','read']) {
+      assert.equal(await f.webhook({status:{id:event.meta_id,status}}),200);
+    }
+    await f.signIn('patient');
+    const dashboard=await f.profile();
+    assert.ok(dashboard.messages.some(row=>row.bookingId===id&&row.kind===kind&&row.state==='read'));
+    await f.wa.tick();
+    assert.equal(count(name),1);
+  }
+  const appointment=f.appointment;
+  const common=[appointment.patientName,appointment.id,appointment.doctorName];
+  const date=['1 Apr 2030','21:30 GMT+5:30'];
+  const online='Online consultation';
+  const link=f.config.whatsapp.dashboardUrl;
+  f.reminders.tick();
+  for(const [kind,name,lead,values] of [
+    ['reminder','appointment_reminder',24*hour,[...common,...date,online]],
+    ['join','consultation_join',15*minute,[...common,...date,link]],
+  ]) {
+    assert.equal(f.kind(kind).due_at,appointment.startsAt-lead);
+    f.moveTo(f.kind(kind).due_at-1);
+    f.reminders.tick();
+    await f.wa.tick();
+    assert.equal(count(name),0);
+    f.moveTo(f.kind(kind).due_at);
+    f.reminders.tick();
+    assert.equal(count(name),0);
+    await f.wa.tick();
+    await verifySend(name,appointment.id,values);
+  }
+  f.moveTo(appointment.startsAt);
+  await f.signIn('patient','doctor');
+  await f.activate();
+  await f.complete();
+  await f.doc('doctor','/revisions',{version:0,note:{...content,chiefComplaint:'fixture-private-clinical'},flags:[]});
+  await f.wa.tick();
+  assert.equal(count('consultation_summary'),0);
+  await f.doc('doctor','/approve',{version:1,confirmed:true},204);
+  const {reference}=f.store.db.get('SELECT reference FROM consultations WHERE appointment_id=?',appointment.id);
+  await f.wa.tick();
+  await verifySend('consultation_summary',appointment.id,[...common,date[0],reference,link]);
+  const at=appointment.startsAt+25*hour;
+  f.store.appointments.addSlots(null,f.actors.doctor,[at]);
+  const [slot]=f.store.appointments.available(f.actors.doctor,at,at+1);
+  const followup=(await f.request('/appointments',f.cookies.patient,{slotId:slot.id,followUpFor:appointment.id},201)).appointment;
+  f.reminders.tick();
+  const job=f.kind('followup',followup.id);
+  assert.equal(job.due_at,at-24*hour);
+  f.moveTo(job.due_at-1);
+  f.reminders.tick();
+  await f.wa.tick();
+  assert.equal(count('followup_reminder'),0);
+  f.moveTo(job.due_at);
+  f.reminders.tick();
+  await f.wa.tick();
+  await verifySend('followup_reminder',followup.id,[followup.patientName,followup.id,followup.doctorName,
+    '2 Apr 2030','22:30 GMT+5:30',online,date[0]]);
+});

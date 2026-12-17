@@ -250,7 +250,11 @@ test('assigned patient and doctor get separate RTC identities and renewals requi
   assert.equal((await request('/appointments/' + rescheduled.id, patient)).data.appointment.status, 'completed');
   const events = store.db.all('SELECT * FROM audit_events WHERE subject_id=?', persisted.id);
   assert.deepEqual(events.filter(item => item.event === 'consultation_joined').length, 2);
-  assert.doesNotMatch(JSON.stringify(events), /MRN-|fixture password|007|grant_hash/);
+  const audit = JSON.stringify(events);
+  assert.doesNotMatch(audit, /MRN-|fixture password|grant_hash/);
+  for (const secret of [p.token, d.token, p.grant, d.grant, participant.grant_hash]) {
+    assert.ok(secret && !audit.includes(secret));
+  }
 });
 
 test('failed transactions hide database errors and leave no partial appointment', async () => {

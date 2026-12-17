@@ -73,7 +73,9 @@ test('held WhatsApp previews a verified committed booking and releases it at mos
     password, confirmPassword: password, terms:true, termsVersion:policy.termsVersion,
     whatsapp:true, whatsappPolicy:policy.whatsappPolicy }, 202);
   const codeFile = path.join(outbox, challengeId);
-  for (let attempt = 0; attempt < 30 && !fs.existsSync(codeFile); attempt++) await delay(10);
+  const deliveryDeadline = Date.now() + 3000;
+  while (!fs.existsSync(codeFile) && Date.now() < deliveryDeadline) await delay(25);
+  assert.ok(fs.existsSync(codeFile), 'The synthetic OTP writer did not produce the challenge file');
   const code = fs.readFileSync(codeFile, 'utf8');
   await f.request('/auth/register/verify', null, { challengeId, code }, 201);
   const cookie = await f.request('/auth/login', null, { username:recipient, password });
@@ -309,25 +311,30 @@ test('held retry preserves the rejection, requires a retry-specific approval and
   assert.equal(f.sends.length,4);
 });
 
-test('automatic demo window claims one fresh verbal confirmation and leaves other bookings held', async t => {
+test('transactional demo sends confirmation, reschedule and cancellation once and isolates historical events', async t => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cityhealth-automatic-confirmation-'));
   t.after(() => fs.rmSync(folder, {recursive:true,force:true}));
   const outbox = path.join(folder,'codes');
   fs.mkdirSync(outbox,{mode:0o700});
   const filename = path.join(folder,'synthetic-mobile.sqlite');
   const recipient = '+12025550255';
-  const starts = Date.UTC(2030,5,5,8,30);
+  const starts = Date.UTC(2030,5,5,7,30);
   const from = starts - 30000;
-  const env = { CITYHEALTH_DATABASE_PATH:filename, CITYHEALTH_MOBILE_VERIFICATION:'demo',
+  const env = { PORT:'3002', CITYHEALTH_DATABASE_PATH:filename, CITYHEALTH_MOBILE_VERIFICATION:'demo',
     CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX:outbox, CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS:recipient,
     CITYHEALTH_DEV_WHATSAPP_HOLD:'true', CITYHEALTH_SCRIBE_ENABLED:'false',
-    CITYHEALTH_DEV_WHATSAPP_AUTO_CONFIRM_FROM:new Date(from).toISOString(), VOBIZ_TEMPLATE_APPOINTMENT_CONFIRMATION_LANGUAGE:'en' };
+    CITYHEALTH_DEV_WHATSAPP_TRANSACTIONAL_FROM:new Date(from).toISOString(), CITYHEALTH_DEV_WHATSAPP_TRANSACTIONAL_LIMIT:'3',
+    VOBIZ_TEMPLATE_APPOINTMENT_CONFIRMATION_LANGUAGE:'en', VOBIZ_TEMPLATE_APPOINTMENT_RESCHEDULED_LANGUAGE:'en',
+    VOBIZ_TEMPLATE_APPOINTMENT_CANCELLED_LANGUAGE:'en' };
   const name = 'cityhealth_appointment_confirmation';
-  const definition = {body:'Booking {{1}}.',parameters:['bookingId']};
-  const f = await fixture(t,{filename,env,starts,extraTemplates:{[name]:definition}});
+  const definitions = Object.fromEntries(Object.entries(require('../.env.whatsapp-template-review.json').templates)
+    .filter(([key]) => [name,'cityhealth_appointment_rescheduled','cityhealth_appointment_cancelled'].includes(key))
+    .map(([key,value]) => [key,value.definition]));
+  const f = await fixture(t,{filename,env,starts,extraTemplates:definitions});
+  assert.throws(() => loadConfig({...env,PORT:'3000',CITYHEALTH_WHATSAPP_DATA_KEY:'d'.repeat(64)}), /isolated held demo/);
   const { registry } = require('../scripts/phase6-fixture');
   const { randomUUID } = require('node:crypto');
-  f.setRegistry(registry('approved',{[name]:definition}).map(row=>({...row,language:'en'})));
+  f.setRegistry(registry('approved',definitions).map(row=>({...row,language:'en'})));
   const policy = await f.request('/auth/mobile',null);
   const password = 'Synthetic automatic acceptance password';
   await f.request('/auth/register',null,{name:'Synthetic Patient',mobile:recipient,password,confirmPassword:password,
@@ -348,9 +355,6 @@ test('automatic demo window claims one fresh verbal confirmation and leaves othe
   await f.wa.tick();
   assert.equal(f.sends.length,0);
   f.advance(31000);
-  book('button');
-  await f.wa.tick();
-  assert.equal(f.sends.length,0);
   const withdrawn=book('voice');
   await consent(false);
   await f.wa.tick();
@@ -358,18 +362,16 @@ test('automatic demo window claims one fresh verbal confirmation and leaves othe
   assert.equal(f.eventFor(withdrawn.id,'confirmation').state,'skipped');
   f.advance(1000);
   await consent(true);
-  const button=book('button');
   const fresh=book('voice');
-  const additional=book('voice');
+  assert.equal(f.eventFor(fresh.id,'confirmation').state,'queued');
+  assert.equal(f.sends.length,0);
   await Promise.all([f.wa.tick(), f.wa.tick()]);
   await f.wa.tick();
   assert.equal(f.sends.length,1);
   assert.equal(f.sends[0].to,recipient);
-  assert.equal(f.sends[0].template.components[0].parameters[0].text,fresh.id);
+  assert.equal(f.sends[0].template.components[0].parameters[1].text,fresh.id);
   assert.equal(f.eventFor(fresh.id,'confirmation').state,'accepted');
   assert.equal(f.eventFor(fresh.id,'confirmation').attempt_count,1);
-  assert.equal(f.eventFor(additional.id,'confirmation').state,'queued');
-  assert.equal(f.eventFor(button.id,'confirmation').state,'queued');
   assert.equal(f.eventFor(older.id,'confirmation').state,'skipped');
   await f.webhook({status:{id:'wamid.unrelated-diagnostic',recipient_id:recipient.slice(1),status:'read'}});
   assert.equal(f.eventFor(fresh.id,'confirmation').state,'accepted');
@@ -384,4 +386,48 @@ test('automatic demo window claims one fresh verbal confirmation and leaves othe
     assert.equal(f.eventFor(fresh.id,'confirmation').state,status);
   }
   assert.equal(f.sends.length,1);
+  f.store.appointments.addSlots(null,f.actors.doctor,[fresh.startsAt+1800000]);
+  const [next]=f.store.appointments.available(f.actors.doctor,fresh.startsAt+1800000,fresh.startsAt+1800001);
+  const change='/appointments/'+fresh.id;
+  await f.request(change+'/reschedule',cookie,{slotId:next.id});
+  await f.request(change+'/reschedule',cookie,{slotId:next.id});
+  assert.equal(f.sends.length,1);
+  const preview=await f.wa.reviewConfirmation(fresh.id,{kind:'rescheduled'});
+  assert.match(preview.message,/Previous time: 14:30 GMT\+5:30[\s\S]*New time: 15:00 GMT\+5:30/);
+  assert.equal(f.eventFor(fresh.id,'rescheduled').attempt_count,0);
+  f.config.whatsapp.demoTransactionStop=true;
+  await f.wa.tick();
+  assert.equal(f.sends.length,1);
+  f.config.whatsapp.demoTransactionStop=false;
+  await f.wa.tick();
+  assert.equal(f.sends.length,2);
+  assert.deepEqual(f.sends[1].template.components[0].parameters.map(part=>part.text),
+    [fresh.patientName,fresh.id,fresh.doctorName,'5 Jun 2030','14:30 GMT+5:30','5 Jun 2030','15:00 GMT+5:30','Online consultation']);
+  await f.request(change+'/cancel',cookie,{});
+  assert.equal(f.sends.length,2);
+  await f.wa.tick();
+  assert.equal(f.sends.length,3);
+  assert.equal(f.sends[2].template.name,'cityhealth_appointment_cancelled');
+  for (const kind of ['rescheduled','cancelled']) {
+    const event=f.eventFor(fresh.id,kind);
+    assert.equal(event.state,'accepted');
+    assert.equal(event.attempt_count,1);
+    for (const status of ['sent','delivered','read']) {
+      assert.equal(await f.webhook({status:{id:event.meta_id,recipient_id:recipient.slice(1),status}}),200);
+      assert.equal(f.eventFor(fresh.id,kind).state,status);
+    }
+  }
+  const dashboard=await f.request('/patients/me/whatsapp',cookie);
+  assert.deepEqual(dashboard.messages.filter(row=>row.bookingId===fresh.id).map(row=>[row.kind,row.state]),
+    [['cancelled','read'],['rescheduled','read'],['confirmation','read']]);
+  const additional=book('voice');
+  await f.wa.tick();
+  assert.equal(f.eventFor(additional.id,'confirmation').attempt_count,0);
+  assert.equal(f.sends.length,3);
+  assert.equal(f.store.db.get("SELECT count(*) AS n FROM audit_events WHERE event='whatsapp_demo_transaction_attempt'").n,3);
+  f.config.whatsapp.demoTransactionWindow.limit=4;
+  f.advance(30*60000);
+  await f.wa.tick();
+  assert.equal(f.eventFor(additional.id,'confirmation').attempt_count,0);
+  assert.equal(f.sends.length,3);
 });

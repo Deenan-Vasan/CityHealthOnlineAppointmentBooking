@@ -7,6 +7,8 @@ const { createVobiz, templateSpec, templateReport, makeTemplate, VobizError } = 
 const { HttpError } = require('../middleware/security');
 
 
+const transactionalKinds = new Set(['confirmation', 'rescheduled', 'cancelled']);
+
 function list(value) { return Array.isArray(value) ? value : []; }
 function signed(bytes, signature, secret) {
   return Buffer.isBuffer(bytes) && typeof signature === 'string' && /^[a-f0-9]{64}$/i.test(signature) &&
@@ -109,7 +111,7 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     const contact = repo.contact(item.patient_id);
     if (permitsDemoWhatsApp && config.hold) {
       if (!repo.demoDestination(contact) || contact.consent_at > item.created_at) return 'skipped';
-      return demoConfirmationEligible(item, appointment) && demoWindowHasAttemptAvailable() ? 'queued' : 'held_for_review';
+      return demoTransactionEligible(item, appointment) && demoWindowHasAttemptAvailable() ? 'queued' : 'held_for_review';
     }
     if (!repo.eligible(contact, item)) return 'skipped';
     if (config.hold) return 'held_for_review';
@@ -171,19 +173,22 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     });
   }
 
-  function reviewedConfirmation(bookingId, registry, retry) {
+  function reviewedTransaction(bookingId, registry, retry, kind = 'confirmation', eventId = null) {
     if (!config.hold || !config.enabled || !/^CH-[A-F0-9]{18}$/.test(bookingId)) {
       throw new HttpError(409, 'Use a committed Booking ID with WhatsApp held for review.');
     }
     const appointment = appointments.find(bookingId);
-    const item = db.get(`SELECT * FROM whatsapp_events WHERE appointment_id=? AND kind='confirmation'`, bookingId);
+    const item = db.get(`SELECT * FROM whatsapp_events WHERE appointment_id=? AND kind=? ORDER BY id DESC LIMIT 1`, bookingId, kind);
+    if (!transactionalKinds.has(kind) || (retry && kind !== 'confirmation') || (eventId !== null && eventId !== item?.id)) {
+      throw new HttpError(409, 'Use the latest eligible transactional notification.');
+    }
     if (!appointment || !item || item.due_at > clock() || item.expires_at <= clock() || !repo.isCurrent(item, appointment)) {
-      throw new HttpError(409, 'No current confirmation is available for that booking.');
+      throw new HttpError(409, 'No current notification is available for that booking.');
     }
     const original = retry && repo.retryableConfirmation(item);
     if (retry ? !original : item.state !== 'queued' || item.attempt_count !== 0) {
       throw new HttpError(409, retry ? 'A single confirmed rejection with no acceptance evidence is required.' :
-        'No unattempted confirmation is available for that booking.');
+        'No unattempted notification is available for that booking.');
     }
     const contact = repo.contact(item.patient_id);
     const target = permitsDemoWhatsApp ? repo.demoDestination(contact) : repo.verifiedDestination(item.patient_id);
@@ -192,10 +197,13 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     if (!contact?.mobile_synthetic || !eligible || (retry && item.destination_hash !== target.hash)) {
       throw new HttpError(409, 'The test destination lacks current authorization or consent.');
     }
-    const template = config.templates.confirmation;
+    const template = config.templates[kind];
     const definition = templateSpec(config, template, registry);
-    if (!definition || definition.buttons?.length) throw new HttpError(409, 'Confirmation template is unavailable for this test.');
-    const payload = makeTemplate(config, template, definition, appointment, {}, scheduling?.zone(item.patient_id));
+    if (!definition || definition.buttons?.length || (kind !== 'confirmation' && template.language !== 'en')) {
+      throw new HttpError(409, 'The template is unavailable for this held notification.');
+    }
+    const payload = makeTemplate(config, template, definition, appointment, {}, scheduling?.zone(item.patient_id),
+      repo.payloadContext(item, appointment));
     const fields = payload.components[0].parameters.map(part => part.text);
     const message = definition.body.replace(/\{\{([1-9]\d*)\}\}/g, (_, position) => fields[Number(position) - 1]);
     const review = { bookingId, recipient: target.masked, verified: repo.channelVerified(contact), consent: true,
@@ -208,16 +216,17 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
     return { item, contact, payload, review: { ...review, fingerprint } };
   }
 
-  async function reviewConfirmation(bookingId, { retry = false } = {}) {
+  async function reviewConfirmation(bookingId, { retry = false, kind = 'confirmation' } = {}) {
     if (!config.hold || !config.enabled) throw new HttpError(409, 'WhatsApp hold is unavailable.');
-    return reviewedConfirmation(bookingId, await vobiz.list(), retry).review;
+    return reviewedTransaction(bookingId, await vobiz.list(), retry, kind).review;
   }
 
-  async function releaseConfirmation(bookingId, fingerprint, { retry = false } = {}) {
+  async function releaseConfirmation(bookingId, fingerprint, { retry = false, kind = 'confirmation' } = {}) {
     if (!config.hold || !config.enabled) throw new HttpError(409, 'WhatsApp hold is unavailable.');
+    if (config.demoTransactionStop) throw new HttpError(409, 'Transactional delivery is stopped.');
     const registry = await vobiz.list();
     const attempt = db.transaction(() => {
-      const { item, contact, payload, review } = reviewedConfirmation(bookingId, registry, retry);
+      const { item, contact, payload, review } = reviewedTransaction(bookingId, registry, retry, kind);
       if (fingerprint !== review.fingerprint) throw new HttpError(409, 'The booking or destination changed. Review it again.');
       return { ...repo.startAttempt(item, contact, []), expires: item.expires_at, payload };
     });
@@ -227,35 +236,32 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
   }
 
   function demoWindowHasAttemptAvailable() {
-    const window = config.demoConfirmationWindow;
-    return window && clock() >= window.from && clock() < window.until && !db.get(`SELECT 1
-      FROM whatsapp_attempts a JOIN whatsapp_events e ON e.id=a.event_id
-      WHERE e.kind='confirmation' AND e.created_at>=? AND a.started_at>=? AND a.started_at<?`,
-    window.from, window.from, window.until);
+    const window = config.demoTransactionWindow;
+    return window && !config.demoTransactionStop && clock() >= window.from && clock() < window.until &&
+      db.get(`SELECT count(*) AS used FROM whatsapp_attempts a JOIN whatsapp_events e ON e.id=a.event_id
+        WHERE e.kind IN ('confirmation','rescheduled','cancelled') AND e.created_at>=?
+          AND a.started_at>=? AND a.started_at<?`, window.from, window.from, window.until).used < window.limit;
   }
 
-  function demoConfirmationEligible(item, appointment) {
-    const window = config.demoConfirmationWindow;
-    return Boolean(window && item.kind === 'confirmation' && item.state === 'queued' && item.attempt_count === 0 &&
+  function demoTransactionEligible(item, appointment) {
+    const window = config.demoTransactionWindow;
+    return Boolean(window && transactionalKinds.has(item.kind) && item.state === 'queued' && item.attempt_count === 0 &&
       item.created_at >= window.from && item.created_at < window.until && item.due_at <= clock() &&
-      item.expires_at > clock() && repo.isCurrent(item, appointment) && appointment.startsAt > clock() &&
-      db.get(`SELECT 1 FROM audit_events WHERE event='appointment_verbally_confirmed'
-        AND subject_id=? AND actor_id=? AND occurred_at>=?`, item.appointment_id, item.patient_id, window.from));
+      item.expires_at > clock() && repo.isCurrent(item, appointment) &&
+      (item.kind === 'cancelled' || appointment.startsAt > clock()));
   }
 
-  async function tickDemoConfirmation() {
+  async function tickDemoTransactions() {
     if (!demoWindowHasAttemptAvailable()) return;
-    const { from, until } = config.demoConfirmationWindow;
+    const { from, until } = config.demoTransactionWindow;
     const candidates = db.all(`SELECT e.* FROM whatsapp_events e
-      JOIN appointments a ON a.id=e.appointment_id AND a.status='scheduled' AND a.slot_id=e.slot_id
       JOIN whatsapp_contacts c ON c.patient_id=e.patient_id AND c.mobile_synthetic=1 AND c.phone_hash=c.mobile_hash
-      WHERE e.kind='confirmation' AND e.state='queued' AND e.attempt_count=0 AND e.created_at>=? AND e.created_at<?
-        AND a.starts_at>? AND e.expires_at>? AND c.consent_at<=e.created_at
-        AND EXISTS (SELECT 1 FROM audit_events x WHERE x.event='appointment_verbally_confirmed'
-          AND x.subject_id=e.appointment_id AND x.actor_id=e.patient_id AND x.occurred_at>=?)
-      ORDER BY e.id`, from, until, clock(), clock(), from);
-    const ready = candidates.find(item => repo.demoDestination(repo.contact(item.patient_id)));
-    if (!ready) return;
+      WHERE e.kind IN ('confirmation','rescheduled','cancelled') AND e.state='queued' AND e.attempt_count=0
+        AND e.created_at>=? AND e.created_at<? AND e.due_at<=? AND e.expires_at>? AND c.consent_at<=e.created_at
+      ORDER BY e.id`, from, until, clock(), clock());
+    const ready = candidates.filter(item => config.templates[item.kind].language === 'en' &&
+      repo.demoDestination(repo.contact(item.patient_id)) && demoTransactionEligible(item, appointments.find(item.appointment_id)));
+    if (!ready.length) return;
     if (!registry || clock() - checked >= 60000) {
       try { registry = await vobiz.list(); checked = clock(); }
       catch {
@@ -264,18 +270,23 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
         return;
       }
     }
-    const attempt = db.transaction(() => {
-      const item = repo.event(ready.id);
-      if (!demoWindowHasAttemptAvailable() || !item || !demoConfirmationEligible(item, appointments.find(item.appointment_id))) return null;
-      let reviewed;
-      try { reviewed = reviewedConfirmation(item.appointment_id, registry, false); }
-      catch (error) {
-        if (error.status !== 409 && !(error instanceof VobizError)) throw error;
-        return null;
-      }
-      return { ...repo.startAttempt(item, reviewed.contact, []), expires: item.expires_at, payload: reviewed.payload };
-    });
-    if (attempt) await deliver(attempt, false);
+    for (const candidate of ready) {
+      const attempt = db.transaction(() => {
+        const item = repo.event(candidate.id);
+        if (!demoWindowHasAttemptAvailable() || !item || !demoTransactionEligible(item, appointments.find(item.appointment_id))) return null;
+        let reviewed;
+        try { reviewed = reviewedTransaction(item.appointment_id, registry, false, item.kind, item.id); }
+        catch (error) {
+          if (error.status !== 409 && !(error instanceof VobizError)) throw error;
+          return null;
+        }
+        const claimed = repo.startAttempt(item, reviewed.contact, []);
+        db.run('INSERT INTO audit_events(event,subject_id,occurred_at) VALUES(?,?,?)',
+          'whatsapp_demo_transaction_attempt', String(item.id), clock());
+        return { ...claimed, expires: item.expires_at, payload: reviewed.payload };
+      });
+      if (attempt && await deliver(attempt, false)) return;
+    }
   }
 
   function retryTime(header, number) {
@@ -341,7 +352,7 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
       }
       if (!config.enabled || providerPause > clock()) return;
       if (config.hold) {
-        if (permitsDemoWhatsApp && config.demoConfirmationWindow) await tickDemoConfirmation();
+        if (permitsDemoWhatsApp && config.demoTransactionWindow) await tickDemoTransactions();
         return;
       }
       const allowScheduled = !scheduling || scheduling.liveDispatch();
