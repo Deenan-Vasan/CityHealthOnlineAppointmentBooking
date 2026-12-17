@@ -240,7 +240,9 @@ function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic)
     if (!item) return;
     const records = db.all(`SELECT * FROM whatsapp_receipts WHERE meta_id=? AND destination_hash=?
       ORDER BY provider_time,state`, metaId, item.destination_hash);
-    let result = 'accepted';
+    const responseState = db.get('SELECT result FROM whatsapp_attempts WHERE event_id=? AND number=?',
+      item.id, item.attempt_count)?.result;
+    let result = states.includes(responseState) || responseState === 'failed' ? responseState : 'accepted';
     let latestAt = 0;
     for (const row of records) {
       db.run(`INSERT INTO whatsapp_delivery_history(event_id,state,provider_time,received_at)
@@ -259,11 +261,13 @@ function whatsappRepository(db, config, clock, permitsLive = (_phone, synthetic)
     if (typeof result?.id !== 'string' || !providerId.test(result.id) ||
         (result.channel_id && result.channel_id !== config.channel) ||
         (result.account_id && result.account_id !== config.authId)) throw new Error('Unrecognized Vobiz response');
-    const metaId = typeof result.meta_message_id === 'string' && providerId.test(result.meta_message_id) ? result.meta_message_id : null;
+    const metaId = typeof result.meta_message_id === 'string' && result.meta_message_id.startsWith('wamid.') &&
+      result.meta_message_id !== result.id && providerId.test(result.meta_message_id) ? result.meta_message_id : null;
+    const state = statuses.has(result.status) ? result.status : 'accepted';
     db.run('UPDATE whatsapp_events SET provider_id=?,meta_id=? WHERE id=?', result.id, metaId, attempt.id);
-    finishAttempt(attempt, result.status === 'failed' ? 'failed' : 'accepted');
+    finishAttempt(attempt, state);
     db.run(`INSERT INTO whatsapp_delivery_history(event_id,state,provider_time,received_at) VALUES(?,?,?,?)`,
-      attempt.id, result.status === 'failed' ? 'failed' : 'accepted', clock(), clock());
+      attempt.id, state, clock(), clock());
     if (metaId) applyReceipts(metaId);
   }
 

@@ -231,18 +231,22 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
   }
 
   async function deliver(attempt, mayRetry) {
+    const context = {
+      template: attempt.payload.name, language: attempt.payload.language.code,
+      parameterCount: attempt.payload.components.find(component => component.type === 'body')?.parameters.length ?? 0,
+      recipient: '•••• ' + attempt.to.slice(-4), eventId: attempt.id, attemptCount: attempt.number,
+    };
+    let response;
     try {
-      const response = await vobiz.send(attempt.to, attempt.payload);
-      db.transaction(() => repo.accepted(attempt, response));
+      response = await vobiz.send(attempt.to, attempt.payload);
+      db.transaction(() => repo.accepted(attempt, response.message));
     } catch (error) {
-      const code = error instanceof VobizError ? error.status : 0;
-      const diagnostics = error instanceof VobizError ? error.diagnostics : {};
+      const diagnostics = error instanceof VobizError ? error.diagnostics : response?.diagnostics ?? {};
+      const code = error instanceof VobizError ? error.status : diagnostics.httpStatus ?? 0;
       logger.warn('CityHealth WhatsApp send failed', {
         httpStatus: code || null, providerCode: diagnostics.code ?? null, providerSubcode: diagnostics.subcode ?? null,
         providerMessage: diagnostics.message ?? 'Provider response could not be confirmed.', requestId: diagnostics.requestId ?? null,
-        template: attempt.payload.name, language: attempt.payload.language.code,
-        parameterCount: attempt.payload.components.find(component => component.type === 'body')?.parameters.length ?? 0,
-        recipient: '•••• ' + attempt.to.slice(-4), eventId: attempt.id, attemptCount: attempt.number,
+        vobizRequestId: diagnostics.vobizRequestId ?? null, ...context,
       });
       db.transaction(() => {
         if (code === 429 && !diagnostics.acceptanceEvidence) {
@@ -260,7 +264,17 @@ function createWhatsApp({ db, appointments, config, transport, clock, logger, sc
         providerPause = clock() + 60000;
         return true;
       }
+      return false;
     }
+    const { message, diagnostics } = response;
+    const report = {
+      httpStatus: diagnostics.httpStatus, requestId: diagnostics.requestId, vobizRequestId: diagnostics.vobizRequestId,
+      providerStatus: message.status, outboxState: repo.event(attempt.id).state, ...context,
+    };
+    if (message.status === 'failed') logger.warn('CityHealth WhatsApp provider reported failure', {
+      ...report, providerCode: diagnostics.code, providerSubcode: diagnostics.subcode, providerMessage: diagnostics.message,
+    });
+    else logger.info?.('CityHealth WhatsApp provider response', report);
     return false;
   }
 

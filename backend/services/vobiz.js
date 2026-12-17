@@ -22,8 +22,18 @@ const rejectionMessages = new Map([
   ['133010', 'Meta reported an unregistered sending number.'],
 ]);
 const diagnosticCode = value => /^\d{1,8}$/.test(String(value)) ? String(value) : null;
+const messageStatuses = new Set(['pending', 'sent', 'delivered', 'read', 'failed']);
 
-async function errorDiagnostics(response, config) {
+function responseDiagnostics(response, payload, config) {
+  const safeId = value => typeof value === 'string' && (uuidPattern.test(value) || /^req_[a-f0-9]{16,32}$/i.test(value)) &&
+    ![config.authId, config.token, config.webhookSecret, config.channel].includes(value);
+  const vobizRequestId = response.headers?.get('x-vobiz-request-id');
+  const requestId = [response.headers?.get('x-request-id'), response.headers?.get('x-correlation-id'),
+    payload?.request_id, payload?.correlation_id].find(safeId) ?? null;
+  return { httpStatus: response.status, vobizRequestId: safeId(vobizRequestId) ? vobizRequestId : null, requestId };
+}
+
+async function readErrorBody(response) {
   let payload;
   try {
     const reader = response.body?.getReader();
@@ -40,7 +50,12 @@ async function errorDiagnostics(response, config) {
       }
     }
   } catch { /* HTTP status and safe headers remain available for non-JSON errors. */ }
-  const detail = typeof payload?.error === 'string' ? payload.error : payload?.error?.message || payload?.message;
+  return payload;
+}
+
+function errorDiagnostics(response, payload, config) {
+  const detail = typeof payload?.error === 'string' ? payload.error :
+    payload?.error?.message || payload?.message || payload?.meta_error_description;
   const metaFailure = typeof detail === 'string' && /^meta send failed\b/i.test(detail);
   let nested;
   if (metaFailure && detail.includes('{')) {
@@ -50,9 +65,6 @@ async function errorDiagnostics(response, config) {
     metaFailure ? detail.match(/\(#(\d{1,8})\)/)?.[1] : null].map(diagnosticCode).find(Boolean) ?? null;
   const subcode = [nested?.error_subcode, payload?.error?.error_subcode, payload?.meta_error_subcode, payload?.error_subcode]
     .map(diagnosticCode).find(Boolean) ?? null;
-  const requestId = [response.headers.get('x-request-id'), response.headers.get('x-correlation-id'), payload?.request_id, payload?.correlation_id]
-    .find(value => typeof value === 'string' && (uuidPattern.test(value) || /^req_[a-f0-9]{16,32}$/i.test(value)) &&
-      ![config.authId, config.token, config.webhookSecret, config.channel].includes(value)) ?? null;
   // Use fixed descriptions. Provider text may interpolate recipient details and credentials.
   const recognizedDetail = typeof detail === 'string' && [
     [/^(?:whatsapp )?channel not found\b/i, 'Vobiz could not find the channel.'],
@@ -62,15 +74,17 @@ async function errorDiagnostics(response, config) {
   const message = rejectionMessages.get(code) ?? (metaFailure ? 'Meta rejected the message.' :
     response.status === 401 ? 'Vobiz rejected the credentials.' :
     response.status === 403 ? 'Vobiz denied access to the resource.' :
-    recognizedDetail || (response.status === 400 ? 'Vobiz rejected the request as invalid.' : 'Vobiz rejected the request.'));
+    recognizedDetail || (payload?.status === 'failed' ? 'Vobiz reported message failure.' :
+      response.status === 400 ? 'Vobiz rejected the request as invalid.' : 'Vobiz rejected the request.'));
   const acceptanceEvidence = Boolean(payload?.meta_message_id || payload?.provider_message_id ||
     ['accepted', 'pending', 'queued', 'sent', 'delivered', 'read'].includes(payload?.status));
-  return { code, subcode, requestId, message, ...(acceptanceEvidence && { acceptanceEvidence }) };
+  return { ...responseDiagnostics(response, payload, config), code, subcode, message,
+    ...(acceptanceEvidence && { acceptanceEvidence }) };
 }
 
 function createVobiz(config, transport = fetch) {
   const accountUrl = base + encodeURIComponent(config.authId) + '/WhatsApp';
-  async function request(path, method = 'GET', body) {
+  async function request(path, method = 'GET', body, observeSend = false) {
     if (!validVobizAuthId(config.authId) || !validVobizAuthToken(config.token)) throw new VobizError(0);
     try {
       const res = await transport(accountUrl + path, {
@@ -79,8 +93,21 @@ function createVobiz(config, transport = fetch) {
           ...(body ? { 'Content-Type': 'application/json' } : {}) },
         body: body ? JSON.stringify(body) : undefined,
       });
-      if (!res.ok) throw new VobizError(res.status, res.headers.get('Retry-After'), await errorDiagnostics(res, config));
-      return res.status === 204 ? null : await res.json();
+      if (!res.ok) throw new VobizError(res.status, res.headers.get('Retry-After'),
+        errorDiagnostics(res, await readErrorBody(res), config));
+      let result;
+      try { result = res.status === 204 ? null : await res.json(); }
+      catch {
+        if (observeSend) throw new VobizError(res.status, null, responseDiagnostics(res, null, config));
+        throw new VobizError(0);
+      }
+      if (!observeSend) return result;
+      const message = {
+        id: result?.id, meta_message_id: result?.meta_message_id, channel_id: result?.channel_id, account_id: result?.account_id,
+        status: messageStatuses.has(result?.status) ? result.status : null,
+      };
+      const diagnostics = message.status === 'failed' ? errorDiagnostics(res, result, config) : responseDiagnostics(res, result, config);
+      return { message, diagnostics };
     } catch (error) {
       if (error instanceof VobizError) throw error;
       throw new VobizError(0);
@@ -98,7 +125,7 @@ function createVobiz(config, transport = fetch) {
     if (!phonePattern.test(to) || template.category !== 'utility') throw new VobizError(400);
     return request('/Message/', 'POST', {
       channel_id: config.channel, to, type: 'template', template,
-    });
+    }, true);
   }
   return { list, sync, send };
 }

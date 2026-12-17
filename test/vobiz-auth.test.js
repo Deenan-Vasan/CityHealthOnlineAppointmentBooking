@@ -96,6 +96,7 @@ test('SA_ confirmation posts six positional parameters and keeps only safe rejec
     startsAt:Date.parse('2026-12-17T09:30:00Z') };
   const payload = makeTemplate(config, {name:'cityhealth_appointment_confirmation',language:'en'}, definition, appointment, {});
   const requestId = '5319a360-0878-4537-9f7d-122227086ee2';
+  const vobizRequestId = '4ba007d4-3e8d-45d5-8218-06c078bea553';
   let calls = 0;
   const client = createVobiz(config, async (url, init) => {
     calls++;
@@ -105,23 +106,37 @@ test('SA_ confirmation posts six positional parameters and keeps only safe rejec
     assert.equal(init.method,'POST');
     assert.deepEqual(JSON.parse(init.body), { channel_id:channel, to, type:'template', template:{
       name:'cityhealth_appointment_confirmation', language:{code:'en'}, category:'utility',
-      components:[{type:'body',parameters:['Synthetic Patient',appointment.id,'Synthetic Doctor','17 Dec 2026',
+      components:[{type:calls === 3 ? 'BODY' : 'body',parameters:['Synthetic Patient',appointment.id,'Synthetic Doctor','17 Dec 2026',
         '15:00 GMT+5:30','Online consultation'].map(text=>({type:'text',text}))}],
     } });
     if (calls === 1) return Response.json({error:'meta send failed: '+JSON.stringify({
       error:{code:132012,error_subcode:2388042,message:'private '+to+' '+config.token}
-    })},{status:400,headers:{'x-request-id':requestId}});
-    return Response.json({id:'provider-accepted',meta_message_id:'wamid.accepted',status:'pending'},{status:201});
+    })},{status:400,headers:{'x-request-id':requestId,'X-Vobiz-Request-Id':vobizRequestId}});
+    return Response.json({id:'77f5f413-494a-441b-892b-89757d728d07',meta_message_id:'wamid.accepted',
+      status:calls===3?'failed':'pending', ...(calls===3 && {meta_error_code:'132012',meta_error_description:'private '+to}),
+      content:'private '+to},{status:201,headers:{'x-request-id':requestId,'X-Vobiz-Request-Id':vobizRequestId}});
   });
   await assert.rejects(client.send(to,payload), error => {
     assert.equal(error.status,400);
-    assert.deepEqual(error.diagnostics,{code:'132012',subcode:'2388042',requestId,
+    assert.deepEqual(error.diagnostics,{httpStatus:400,code:'132012',subcode:'2388042',requestId,vobizRequestId,
       message:'Meta reported a template parameter format mismatch.'});
     assert.ok(!JSON.stringify(error).includes(to) && !JSON.stringify(error).includes(config.token));
     return true;
   });
-  assert.equal((await client.send(to,payload)).id,'provider-accepted');
-  assert.equal(calls,2);
+  const accepted = await client.send(to,payload);
+  assert.equal(accepted.message.id,'77f5f413-494a-441b-892b-89757d728d07');
+  assert.equal(accepted.message.meta_message_id,'wamid.accepted');
+  assert.equal(accepted.message.status,'pending');
+  assert.deepEqual(accepted.diagnostics,{httpStatus:201,requestId,vobizRequestId});
+  assert.doesNotMatch(JSON.stringify(accepted), /private|12025550255/);
+  // Exercise the proposed one-variable diagnostic with mock transport only.
+  const diagnostic = { ...payload, components: payload.components.map(part=>({...part,type:'BODY'})) };
+  const failed = await client.send(to,diagnostic);
+  assert.equal(failed.message.status,'failed');
+  assert.equal(failed.diagnostics.code,'132012');
+  assert.equal(failed.diagnostics.message,'Meta reported a template parameter format mismatch.');
+  assert.doesNotMatch(JSON.stringify(failed), /private|12025550255/);
+  assert.equal(calls,3);
   await assert.rejects(async()=>client.send(to.slice(1),payload), {status:400});
-  assert.equal(calls,2);
+  assert.equal(calls,3);
 });

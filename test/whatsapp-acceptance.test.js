@@ -240,10 +240,11 @@ test('held retry preserves the rejection, requires a retry-specific approval and
   const f = await fixture(t,{filename,env:{CITYHEALTH_DATABASE_PATH:filename,CITYHEALTH_MOBILE_VERIFICATION:'demo',
     CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX:outbox,CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS:recipient,
     CITYHEALTH_DEV_WHATSAPP_HOLD:'true',CITYHEALTH_SCRIBE_ENABLED:'false'},
-    logger:{error(){},warn(message,fields){logs.push({message,fields});}},
+    logger:{error(){},warn(message,fields){logs.push({message,fields});},info(message,fields){logs.push({message,fields});}},
     extraTemplates:{cityhealth_appointment_confirmation:{body:'Booking {{1}}.',parameters:['bookingId']}},
     send:(_body,n)=> n===1 ? Response.json({error:{code:132000,error_subcode:42,message:'private '+recipient}},{status:400}) :
-      n===2 ? Response.json({id:'vobiz-retry',meta_message_id:'wamid.retry',status:'pending'},{status:201}) :
+      n===2 ? Response.json({id:'vobiz-retry',meta_message_id:'wamid.retry',status:'read'},
+        {status:201,headers:{'X-Vobiz-Request-Id':'1140ec39-e3d1-4d5a-b04b-8f0265f798ad'}}) :
       n===3 ? Response.json({error:'ambiguous'},{status:503}) : Response.json({error:'invalid'},{status:400}),
   });
   const policy = await f.request('/auth/mobile',null);
@@ -265,7 +266,7 @@ test('held retry preserves the rejection, requires a retry-specific approval and
   const event = f.eventFor(booking,'confirmation');
   assert.equal(event.attempt_count,1);
   assert.deepEqual(logs[0].fields,{httpStatus:400,providerCode:'132000',providerSubcode:'42',
-    providerMessage:'Meta reported a template parameter count mismatch.',requestId:null,
+    providerMessage:'Meta reported a template parameter count mismatch.',requestId:null,vobizRequestId:null,
     template:'cityhealth_appointment_confirmation',language:'en_US',parameterCount:1,recipient:'•••• 0255',
     eventId:event.id,attemptCount:1});
   assert.doesNotMatch(JSON.stringify(logs),/private|12025550255/);
@@ -281,9 +282,18 @@ test('held retry preserves the rejection, requires a retry-specific approval and
   assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
   assert.equal(f.sends.length,2);
   assert.deepEqual(f.store.db.all('SELECT number,result FROM whatsapp_attempts WHERE event_id=? ORDER BY number',event.id)
-    .map(row=>[row.number,row.result]),[[1,'provider_rejected'],[2,'accepted']]);
-  assert.equal(f.eventFor(booking,'confirmation').state,'accepted');
+    .map(row=>[row.number,row.result]),[[1,'provider_rejected'],[2,'read']]);
+  assert.equal(f.eventFor(booking,'confirmation').state,'read');
+  assert.equal(f.eventFor(booking,'confirmation').provider_id,'vobiz-retry');
+  assert.equal(f.eventFor(booking,'confirmation').meta_id,'wamid.retry');
+  assert.equal(logs[1].fields.vobizRequestId,'1140ec39-e3d1-4d5a-b04b-8f0265f798ad');
+  assert.equal(logs[1].fields.httpStatus,201);
+  assert.equal(logs[1].fields.providerStatus,'read');
+  assert.doesNotMatch(JSON.stringify(logs),/vobiz-retry|wamid.retry|12025550255/);
+  assert.equal(await f.webhook({status:{id:'wamid.retry',recipient_id:recipient.slice(1),status:'sent'}}),200);
+  assert.equal(f.eventFor(booking,'confirmation').state,'read');
   await assert.rejects(f.wa.reviewConfirmation(booking,{retry:true}));
+  f.advance(2000);
   const uncertain = await book(3600000);
   const review = await f.wa.reviewConfirmation(uncertain);
   assert.equal((await f.wa.releaseConfirmation(uncertain,review.fingerprint)).state,'unknown');
@@ -293,6 +303,7 @@ test('held retry preserves the rejection, requires a retry-specific approval and
   assert.equal((await f.wa.releaseConfirmation(withReceipt,pending.fingerprint)).state,'failed');
   const possibleRetry = await f.wa.reviewConfirmation(withReceipt,{retry:true});
   assert.equal(await f.webhook({status:{id:'wamid.unlinked',recipient_id:recipient.slice(1),status:'sent'}}),200);
+  assert.equal(f.eventFor(withReceipt,'confirmation').state,'failed');
   await assert.rejects(f.wa.releaseConfirmation(withReceipt,possibleRetry.fingerprint,{retry:true}));
   await f.wa.tick();
   assert.equal(f.sends.length,4);
