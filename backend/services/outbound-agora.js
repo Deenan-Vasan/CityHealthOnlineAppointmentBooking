@@ -4,14 +4,12 @@ const fetch = require('node-fetch');
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 const instructions = [
-  'You are the automated CityHealth appointment reminder assistant. Introduce yourself and say this is an administrative reminder.',
+  'You are the automated CityHealth appointment assistant. Introduce yourself and say this is an administrative call.',
   'If this is voicemail, a phone menu, or the wrong recipient, call RecordReminder with the corresponding outcome and end.',
   'Do not leave any appointment information in voicemail. If the caller declines to continue, record rejected and end politely. Honor stop-calling requests immediately with opted_out.',
-  'Before giving appointment details, ask the person to sign in privately on the CityHealth website, open AI reminder calls, refresh if needed, and select Confirm I’m on this call.',
   'Never ask them to read out a password, one-time code, MRN, or any other secret. Calling a verified number does not establish who answered.',
-  'Use CheckReminder to get appointment details only after the website confirmation. If the tool declines or the person cannot authenticate, end politely.',
-  'State the verified date, time, timezone and assigned doctor using the tool response only. Ask whether they plan to attend.',
-  'Ask for a clear confirmation before calling RecordReminder with confirmed, requested_reschedule or requested_cancellation.',
+  'Use only the tool response for the date, time, timezone, assigned doctor and consultation type. Repeat these details if asked.',
+  'Ask for a clear confirmation before calling RecordReminder with confirmed, requested_reschedule or requested_cancellation. After the outcome is recorded, thank the patient and say goodbye.',
   'A reschedule or cancellation is a request only. Tell them to finish it in the authenticated CityHealth dashboard.',
   'Never give medical advice, discuss clinical data, or say the booking itself changed. Keep the call brief and speak the configured language.',
 ].join(' ');
@@ -45,10 +43,16 @@ function createOutboundAgora({ agora, config, rtc, transport = fetch }) {
     participantUid: attempt.pstn_uid, agentUid: attempt.agent_uid });
 
   const greetings = {
-    'en-IN': 'Hello. This is CityHealth’s automated assistant, calling about an appointment reminder.',
-    'en-US': 'Hello. This is CityHealth’s automated assistant, calling about an appointment reminder.',
+    'en-IN': 'Hello, this is CityHealth’s AI appointment assistant.',
+    'en-US': 'Hello, this is CityHealth’s AI appointment assistant.',
     'hi-IN': 'नमस्ते। मैं सिटीहेल्थ का स्वचालित सहायक हूँ। यह अपॉइंटमेंट की याद दिलाने के लिए कॉल है।',
     'ta-IN': 'வணக்கம். நான் சிட்டிஹெல்த் தானியங்கி உதவியாளர். இது சந்திப்பு நினைவூட்டல் அழைப்பு.',
+  };
+  const confirmationGreetings = {
+    'en-IN': 'Hello, this is CityHealth’s AI appointment assistant.',
+    'en-US': 'Hello, this is CityHealth’s AI appointment assistant.',
+    'hi-IN': 'नमस्ते। मैं सिटीहेल्थ का स्वचालित अपॉइंटमेंट सहायक हूँ।',
+    'ta-IN': 'வணக்கம். நான் சிட்டிஹெல்த் தானியங்கி சந்திப்பு உதவியாளர்.',
   };
 
   function tool(name, description, attempt, token, outcome) {
@@ -61,7 +65,14 @@ function createOutboundAgora({ agora, config, rtc, transport = fetch }) {
       body: { channel: attempt.channel, requestId: '{{tool_call_id}}', ...(outcome ? { outcome: '{{args.outcome}}' } : {}) } } };
   }
 
-  async function startAgent(attempt, language, token, expiresAt) {
+  async function startAgent(attempt, language, token, expiresAt, confirmationCall, demoCall) {
+    const access = demoCall
+      ? 'This is a controlled synthetic call. Once a person responds, use CheckReminder to get the approved synthetic appointment details. If the tool declines, end politely without disclosing details.'
+      : 'Before giving appointment details, ask the person to sign in privately on the CityHealth website, open AI appointment calls, and select Confirm I’m on this call. Use CheckReminder after that step. If the tool declines or the person cannot authenticate, end politely without disclosing details.';
+    const purpose = confirmationCall
+      ? 'This call acknowledges a newly committed booking. After CheckReminder authorizes disclosure, say: “Your appointment with [doctor] has been successfully booked for [appointment and timeZone]. Your consultation type is [consultationType]. Is there anything you would like me to repeat about your appointment?” After acknowledgement, record confirmed, thank them and end politely. Do not ask them to confirm attendance.'
+      : 'After CheckReminder authorizes disclosure, say: “This is a friendly reminder that your appointment with [doctor] is scheduled for [time and timeZone], approximately [minutesRemaining] minutes from now. Please be ready for your consultation. Would you like me to repeat your appointment details?” Use minutesRemaining from the current tool response. If the caller explicitly confirms attendance, record confirmed.';
+    const opening = confirmationCall ? confirmationGreetings : greetings;
     const result = await agent('/join', 'POST', { name: attempt.channel, properties: {
       channel: attempt.channel, token: rtc.sign(room(attempt, expiresAt), 'agent'),
       agent_rtc_uid: String(attempt.agent_uid), remote_rtc_uids: [String(attempt.pstn_uid)], idle_timeout: 60,
@@ -70,9 +81,10 @@ function createOutboundAgora({ agora, config, rtc, transport = fetch }) {
       parameters: { opt_out: true },
       llm: { vendor: 'openai', url: 'https://api.openai.com/v1/chat/completions', api_key: agora.openAiKey,
         params: { model: 'gpt-4o', store: false, max_tokens: 240 },
-        system_messages: [{ role: 'system', content: instructions + ' Use spoken language ' + language + '.' }],
-        greeting_message: greetings[language] || greetings['en-IN'],
-        tools: [tool('CheckReminder', 'Only retrieve appointment details after the patient confirms the active call in the signed-in dashboard.', attempt, token, false),
+        system_messages: [{ role: 'system', content: instructions + ' ' + access + ' ' + purpose + ' Use spoken language ' + language + '.' }],
+        greeting_message: opening[language] || opening['en-IN'],
+        tools: [tool('CheckReminder', demoCall ? 'Check whether the connected synthetic call can receive appointment details.' :
+          'Only retrieve appointment details after the patient confirms the active call in the signed-in dashboard.', attempt, token, false),
           tool('RecordReminder', 'Record a clearly stated and confirmed reminder response. Opt out or report a wrong recipient or voicemail without seeking identity details.', attempt, token, true)],
       },
       tts: { vendor: 'murf', params: { api_key: agora.murfKey, base_url: 'wss://global.api.murf.ai/v1/speech/stream-input',

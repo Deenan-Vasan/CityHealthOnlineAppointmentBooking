@@ -9,15 +9,20 @@ function reminderConfig(env) {
     return n;
   };
   const whatsapp = value('WHATSAPP_HOURS_BEFORE', 24, 1, 168) * 60;
-  const voice = value('VOICE_HOURS_BEFORE', 2, 1, 72) * 60;
+  const voice = value('VOICE_MINUTES_BEFORE', 30, 7, 4320);
   const join = value('JOIN_MINUTES_BEFORE', 15, 6, 90);
   const followup = value('FOLLOWUP_HOURS_BEFORE', 24, 1, 168) * 60;
-  if (!(whatsapp > voice && followup > voice && voice > join)) throw new Error('Reminder offsets must be ordered.');
+  const standardWhatsApp = env.CITYHEALTH_REMINDER_WHATSAPP_ENABLED === 'true';
+  if (!((!standardWhatsApp || whatsapp > voice) && followup > voice && voice > join)) {
+    throw new Error('Reminder offsets must be ordered.');
+  }
   if (![undefined,'true','false'].includes(env.CITYHEALTH_REMINDERS_ENABLED) ||
-      ![undefined,'true','false'].includes(env.CITYHEALTH_REMINDERS_DRY_RUN)) throw new Error('Invalid reminder mode.');
+      ![undefined,'true','false'].includes(env.CITYHEALTH_REMINDERS_DRY_RUN) ||
+      ![undefined,'true','false'].includes(env.CITYHEALTH_REMINDER_WHATSAPP_ENABLED)) throw new Error('Invalid reminder mode.');
   return {
     enabled: env.CITYHEALTH_REMINDERS_ENABLED === 'true', dryRun: env.CITYHEALTH_REMINDERS_DRY_RUN !== 'false',
-    offsets: { reminder: whatsapp, voice, join, followup },
+    offsets: { confirmationCall: -1, reminder: whatsapp, voice, join, followup },
+    standardWhatsApp,
     interval: value('WORKER_INTERVAL_MS', 10000, 1000, 60000),
     maxAttempts: value('MAX_ATTEMPTS', 3, 1, 5),
     batch: value('BATCH_SIZE', 10, 1, 50),

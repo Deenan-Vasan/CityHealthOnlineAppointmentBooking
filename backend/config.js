@@ -38,6 +38,7 @@ function loadConfig(env) {
   const port = Number(env.PORT || 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
   const production = env.NODE_ENV === 'production';
+  if (production && env.CITYHEALTH_DEV_PSTN_FROM) throw new Error('Controlled PSTN demo is unavailable in production');
   const rtcLogSetting = env.CITYHEALTH_RTC_LOG_LEVEL;
   if (rtcLogSetting && !/^[0-4]$/.test(rtcLogSetting)) throw new Error('Invalid RTC log level');
   const rtcLogLevel = production ? Math.max(3, Number(rtcLogSetting || 3)) : Number(rtcLogSetting || 1);
@@ -96,12 +97,32 @@ function loadConfig(env) {
   const mobile = mobileConfig(env, { host, origins, production, key: whatsapp.key });
   const reminders = reminderConfig(env);
   const demo = mobile.mode === 'demo';
-  if (whatsapp.hold && (mobile.mode === 'off' || !whatsapp.dryRun || outboundVoice.enabled ||
-      reminders.enabled || env.CITYHEALTH_SCRIBE_ENABLED === 'true')) {
+  const voiceFrom = env.CITYHEALTH_DEV_PSTN_FROM;
+  if (voiceFrom) {
+    const from = Date.parse(voiceFrom);
+    const minutes = Number(env.CITYHEALTH_DEV_PSTN_MINUTES || 30);
+    const limit = Number(env.CITYHEALTH_DEV_PSTN_LIMIT || 1);
+    const kind = env.CITYHEALTH_DEV_PSTN_KIND;
+    const phone = demo && mobile.recipients.size === 1 ? [...mobile.recipients][0] : null;
+    if (production || port !== 3002 || !phone || outboundVoice.testNumbers.length !== 1 ||
+        outboundVoice.testNumbers[0] !== phone || !outboundVoice.enabled || outboundVoice.dryRun || !outboundVoice.liveReady ||
+        !reminders.enabled || reminders.dryRun || reminders.standardWhatsApp || !whatsapp.dryRun ||
+        (whatsapp.enabled && !whatsapp.hold) || env.CITYHEALTH_DEV_WHATSAPP_TRANSACTIONAL_FROM ||
+        !['confirmation', 'reminder'].includes(kind) || !Number.isFinite(from) || new Date(from).toISOString() !== voiceFrom ||
+        !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 60 || !Number.isSafeInteger(limit) || limit < 1 || limit > 3 ||
+        outboundVoice.secret === outboundVoice.relaySecret) {
+      throw new Error('Controlled PSTN requires a provisioned isolated port 3002 demo, an exact test recipient, a call type, and a bounded UTC window');
+    }
+    outboundVoice.demoWindow = { from, until: from + minutes * 60_000, limit, kind, phone };
+    reminders.demoVoiceOnly = true;
+  }
+  if (demo) outboundVoice.demoRecipients = mobile.recipients;
+  const otherDelivery = !outboundVoice.demoWindow && (outboundVoice.enabled || reminders.enabled);
+  if (whatsapp.hold && (mobile.mode === 'off' || !whatsapp.dryRun || otherDelivery ||
+      env.CITYHEALTH_SCRIBE_ENABLED === 'true')) {
     throw new Error('WhatsApp hold requires isolated mobile testing, dry run and disabled secondary integrations');
   }
-  if (demo && ((whatsapp.enabled && !whatsapp.hold) || outboundVoice.enabled ||
-      reminders.enabled || env.CITYHEALTH_SCRIBE_ENABLED === 'true')) {
+  if (demo && ((whatsapp.enabled && !whatsapp.hold) || otherDelivery || env.CITYHEALTH_SCRIBE_ENABLED === 'true')) {
     throw new Error('Demo mobile registration requires held WhatsApp delivery and disabled secondary integrations');
   }
   const automaticStart = env.CITYHEALTH_DEV_WHATSAPP_TRANSACTIONAL_FROM;

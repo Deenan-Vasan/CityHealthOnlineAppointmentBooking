@@ -34,8 +34,8 @@ window.CityHealthReminder = (() => {
   function render(data) {
     if (!visible) return;
     current = data;
-    status.textContent = !data.enabled ? 'AI reminder calls are unavailable.' : data.optedIn ?
-      'Voice reminders enabled · ' + data.verifiedNumber : 'Voice reminders are off.';
+    status.textContent = !data.enabled ? 'AI appointment calls are unavailable.' : data.optedIn ?
+      'AI appointment calls enabled · ' + data.verifiedNumber : 'AI appointment calls are off.';
     if (data.enabled && data.dryRun) status.textContent += ' Dry-run mode.';
     identity.textContent = data.verifiedNumber ? 'Verified destination · ' + data.verifiedNumber :
       'Verify a number in WhatsApp notifications before enabling voice calls.';
@@ -44,9 +44,10 @@ window.CityHealthReminder = (() => {
     languages.replaceChildren(...data.languages.map(language => new Option(language, language)));
     languages.value = data.language;
     list.replaceChildren();
-    if (!data.calls.length) message(list, 'No reminder calls.');
+    if (!data.calls.length) message(list, 'No appointment calls.');
     for (const item of data.calls) {
-      const entry = states[item.status] + (item.outcome ? ' · ' + outcomes[item.outcome] : '') +
+      const label = item.kind === 'confirmation' ? 'Confirmation call' : item.kind === 'test' ? 'Test call' : 'Reminder call';
+      const entry = label + ' · ' + states[item.status] + (item.outcome ? ' · ' + outcomes[item.outcome] : '') +
         ' · ' + CityHealthTime.format(item.updatedAt);
       const row = message(list, entry);
       if (item.awaitingVerification) {

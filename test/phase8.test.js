@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
-const { mkdtempSync, readFileSync, readdirSync, rmSync } = require('node:fs');
+const { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const { openDatabase } = require('../backend/db/sqlite');
@@ -12,6 +12,8 @@ const { callingWindow, zoneName } = require('../backend/services/reminder-time')
 const { reminderRepository } = require('../backend/db/reminders');
 const { reminderConfig } = require('../backend/config/reminders');
 const { content } = require('../scripts/phase5-fixture');
+const { loadConfig } = require('../backend/config');
+const { standards } = require('../scripts/phase7-fixture');
 
 test('migration 005 upgrades and backfills a Phase 7 database once', () => {
   const directory = mkdtempSync(join(tmpdir(), 'cityhealth-phase7-upgrade-'));
@@ -38,7 +40,7 @@ test('migration 005 upgrades and backfills a Phase 7 database once', () => {
     for (let opening = 0; opening < 2; opening++) {
       const upgraded = openDatabase(filename);
       try {
-        assert.equal(upgraded.get('PRAGMA user_version').user_version, 9);
+        assert.equal(upgraded.get('PRAGMA user_version').user_version, 10);
         assert.equal(upgraded.get('SELECT count(*) AS n FROM reminder_revisions WHERE booking_id=? AND active=1', 'fixture').n, 1);
         assert.equal(upgraded.get('SELECT follow_up_from FROM appointments WHERE id=?', 'fixture').follow_up_from, null);
         assert.equal(upgraded.all('PRAGMA foreign_key_check').length, 0);
@@ -48,31 +50,240 @@ test('migration 005 upgrades and backfills a Phase 7 database once', () => {
 });
 
 test('booking produces one durable revision and each default timed reminder once', async t => {
-  const f = await reminderFixture(t);
+  const f = await reminderFixture(t, { env: { CITYHEALTH_REMINDER_WHATSAPP_ENABLED: 'false' } });
   assert.equal(f.store.db.get('SELECT count(*) AS n FROM reminder_revisions').n, 1);
   assert.equal(f.jobs().length, 0);
   f.reminders.tick();
   f.reminders.tick();
   const { startsAt } = f.appointment;
   const jobs = f.jobs();
-  assert.deepEqual(jobs.map(({ kind, due_at, channel, status }) => [kind, due_at, channel, status]), [
-    ['reminder', startsAt - 24 * hour, 'whatsapp', 'pending'],
-    ['voice', startsAt - 2 * hour, 'voice', 'pending'],
+  assert.deepEqual(jobs.map(({ kind, due_at, channel, status, confirmation_call }) => [confirmation_call ? 'confirmationCall' : kind, due_at, channel, status]), [
+    ['voice', startsAt - 30 * minute, 'voice', 'pending'],
     ['join', startsAt - 15 * minute, 'whatsapp', 'pending'],
+    ['confirmationCall', f.clock() + minute, 'voice', 'pending'],
   ]);
   assert.equal(new Set(jobs.map(job => job.event_key)).size, 3);
   assert.equal(f.eventFor(f.appointment.id, 'confirmation').state, 'queued');
-  assert.equal(f.store.db.get('PRAGMA user_version').user_version, 9);
+  assert.equal(f.store.db.get('PRAGMA user_version').user_version, 10);
+});
+
+test('confirmation calls wait one minute and keep booking acknowledgment separate from attendance', async t => {
+  const f = await reminderFixture(t, { leadMs: 2 * hour, env: {
+    CITYHEALTH_REMINDERS_DRY_RUN: 'false', CITYHEALTH_REMINDER_WHATSAPP_ENABLED: 'false',
+  } });
+  await f.ready();
+  f.reminders.tick();
+  const job = f.kind('confirmationCall');
+  assert.equal(job.due_at, f.clock() + minute);
+  f.moveTo(job.due_at - 1);
+  f.reminders.tick();
+  await f.voice.tick();
+  assert.equal(f.calls.length, 0);
+  f.moveTo(job.due_at);
+  f.reminders.tick();
+  f.reminders.tick();
+  const call = f.kind('confirmationCall').voice_id;
+  assert.ok(call);
+  await Promise.all([f.voice.tick(), f.voice.tick()]);
+  const [join] = f.calls.filter(entry => entry.url.endsWith('/join'));
+  const [dial] = f.calls.filter(entry => entry.body?.action === 'outbound');
+  assert.equal(f.calls.filter(entry => entry.body?.action === 'outbound').length, 1);
+  assert.match(join.body.properties.llm.system_messages[0].content, /newly committed booking/);
+  assert.notEqual(join.body.properties.agent_rtc_uid, dial.body.uid);
+  assert.deepEqual(join.body.properties.remote_rtc_uids, [dial.body.uid]);
+  assert.notEqual(join.body.properties.token, dial.body.token);
+  await f.gateway(call, 'agora_bridge_start');
+  assert.equal((await f.tool(call, 'details')).verified, false);
+  await f.confirm(call);
+  const details = await f.tool(call, 'details');
+  assert.equal(details.purpose, 'booking_confirmation');
+  assert.equal(details.doctor, f.appointment.doctorName);
+  assert.equal(details.consultationType, 'Online consultation');
+  assert.equal(details.timeZone, 'UTC');
+  await f.tool(call, 'outcome', { outcome: 'confirmed' });
+  assert.equal(f.store.db.get('SELECT count(*) n FROM reminder_attendance').n, 0);
+  await f.gateway(call, 'call_hangup', { hangup_cause: 'NORMAL_CLEARING' });
+  await f.voice.tick();
+  f.moveTo(f.kind('voice').due_at);
+  f.reminders.tick();
+  assert.equal(f.kind('voice').due_at, f.appointment.startsAt - 30 * minute);
+  assert.equal(f.kind('voice').status, 'queued');
+  assert.notEqual(f.kind('voice').voice_id, call);
+});
+
+test('a confirmation call requires current voice consent, and moving a booking cancels its original call', async t => {
+  const f = await reminderFixture(t, { env: { CITYHEALTH_REMINDERS_DRY_RUN: 'false' } });
+  await f.verify();
+  f.reminders.tick();
+  f.moveTo(f.kind('confirmationCall').due_at);
+  f.reminders.tick();
+  assert.equal(f.kind('confirmationCall').reason, 'voice_ineligible');
+  await f.voice.tick();
+  assert.equal(f.calls.length, 0);
+  await f.accept();
+  const booking = await f.newBooking();
+  f.reminders.tick();
+  f.moveTo(f.kind('confirmationCall', booking.id).due_at);
+  f.reminders.tick();
+  const queuedId = f.kind('confirmationCall', booking.id).voice_id;
+  assert.ok(queuedId);
+  await f.newBooking(booking.id, hour);
+  f.reminders.tick();
+  assert.equal(f.item(queuedId).status, 'cancelled');
+  assert.equal(f.jobs(booking.id).filter(job => job.confirmation_call).length, 1);
+  await f.voice.tick();
+  assert.equal(f.calls.length, 0);
+});
+
+test('a queued standard WhatsApp reminder stays held when the optional policy is switched off', async t => {
+  const f = await reminderFixture(t, { env: { CITYHEALTH_REMINDERS_DRY_RUN: 'false' } });
+  await f.verify();
+  f.reminders.tick();
+  f.moveTo(f.kind('reminder').due_at);
+  f.reminders.tick();
+  const item = f.eventFor(f.appointment.id, 'reminder');
+  assert.equal(item.state, 'queued');
+  f.config.reminders.standardWhatsApp = false;
+  await f.wa.tick();
+  assert.equal(f.sends.some(send => send.template.name === 'cityhealth_appointment_reminder'), false);
+  assert.equal(f.eventFor(f.appointment.id, 'reminder').attempt_count, 0);
+  assert.equal(f.eventFor(f.appointment.id, 'reminder').id, item.id);
+});
+
+test('migration 010 moves an unsent two-hour reminder without backfilling a confirmation call', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'cityhealth-revised-voice-migration-'));
+  const filename = join(directory, 'synthetic.sqlite');
+  const f = await reminderFixture(t, { filename, env: { CITYHEALTH_REMINDER_VOICE_MINUTES_BEFORE: '120' } });
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  f.reminders.tick();
+  const reminder = f.kind('voice');
+  const confirmation = f.kind('confirmationCall');
+  f.store.db.run('DELETE FROM reminder_jobs WHERE id=?', confirmation.id);
+  f.store.db.run('ALTER TABLE reminder_jobs DROP COLUMN confirmation_call');
+  f.store.db.run('ALTER TABLE outbound_voice_calls DROP COLUMN confirmation_call');
+  f.store.db.run('ALTER TABLE outbound_voice_calls DROP COLUMN demo_window_start');
+  f.store.db.run('PRAGMA user_version=9');
+  const upgraded = openDatabase(filename);
+  try {
+    const job = upgraded.get('SELECT * FROM reminder_jobs WHERE id=?', reminder.id);
+    assert.equal(job.event_key, reminder.event_key);
+    assert.equal(job.offset_minutes, 30);
+    assert.equal(job.due_at, f.appointment.startsAt - 30 * minute);
+    assert.equal(job.expires_at, f.appointment.startsAt - 15 * minute);
+    assert.equal(upgraded.get('SELECT count(*) n FROM reminder_jobs WHERE confirmation_call=1').n, 0);
+    assert.equal(upgraded.all('PRAGMA foreign_key_check').length, 0);
+  } finally { upgraded.close(); }
+});
+
+test('bounded isolated PSTN acceptance checks consent, bridge identity and shared attempt cap', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'cityhealth-pstn-acceptance-'));
+  const outbox = join(directory, 'codes');
+  mkdirSync(outbox, { mode: 0o700 });
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const filename = join(directory, 'synthetic-mobile.sqlite');
+  const recipient = '+12025550255';
+  const starts = Date.UTC(2030, 3, 1, 16);
+  const from = starts - 40 * minute + 1;
+  const env = {
+    PORT: '3002', CITYHEALTH_DATABASE_PATH: filename, CITYHEALTH_MOBILE_VERIFICATION: 'demo',
+    CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX: outbox, CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS: recipient,
+    CITYHEALTH_OUTBOUND_VOICE_TEST_NUMBERS: recipient, CITYHEALTH_WHATSAPP_ENABLED: 'false',
+    CITYHEALTH_WHATSAPP_DRY_RUN: 'true', CITYHEALTH_SCRIBE_ENABLED: 'false',
+    CITYHEALTH_REMINDER_WHATSAPP_ENABLED: 'false', CITYHEALTH_REMINDERS_DRY_RUN: 'false',
+    CITYHEALTH_DEV_PSTN_FROM: new Date(from).toISOString(), CITYHEALTH_DEV_PSTN_KIND: 'confirmation',
+  };
+  assert.throws(() => loadConfig({ ...env, NODE_ENV: 'production' }), /unavailable in production/);
+  const f = await reminderFixture(t, { filename, env, starts, leadMs: 40 * minute, recipient });
+  const testConfig = { ...standards, ...env, CITYHEALTH_REMINDERS_ENABLED: 'true', CITYHEALTH_WHATSAPP_DATA_KEY: 'd'.repeat(64),
+    AGORA_APP_ID: 'a'.repeat(32), AGORA_APP_CERTIFICATE: 'b'.repeat(32), OPENAI_API_KEY: 'synthetic' };
+  assert.throws(() => loadConfig({ ...testConfig, PORT: '3000' }), /isolated port 3002/);
+  assert.throws(() => loadConfig({ ...testConfig, CITYHEALTH_OUTBOUND_VOICE_TEST_NUMBERS: '+12025550256' }), /exact test recipient/);
+  const policies = await f.request('/auth/mobile', null);
+  const password = 'Synthetic PSTN test password';
+  async function register(mobile) {
+    await f.request('/auth/register', null, { name: 'Synthetic PSTN patient', mobile, password,
+      confirmPassword: password, terms: true, termsVersion: policies.termsVersion }, 201);
+    return f.request('/auth/login', null, { username: mobile, password });
+  }
+  let cookie = await register(recipient);
+  const other = await register('+12025550155');
+  const consent = { channel: 'voice', optedIn: true, policy: policies.voicePolicy, language: 'en-IN' };
+  await f.request('/patients/me/contact/consent', other, consent, 409);
+  async function book(offset) {
+    const at = starts + offset;
+    f.store.appointments.addSlots(null, f.actors.doctor, [at]);
+    const [slot] = f.store.appointments.available(f.actors.doctor, at, at + 1);
+    return (await f.request('/appointments', cookie, { slotId: slot.id }, 201)).appointment;
+  }
+  const old = await book(30 * minute);
+  f.moveTo(from);
+  const noConsent = await book(hour);
+  f.reminders.tick();
+  f.moveTo(f.kind('confirmationCall', noConsent.id).due_at);
+  f.reminders.tick();
+  assert.equal(f.kind('confirmationCall', old.id).reason, 'voice_ineligible');
+  assert.equal(f.kind('confirmationCall', noConsent.id).reason, 'voice_ineligible');
+  assert.equal(f.calls.length, 0);
+  await f.request('/patients/me/contact/consent', cookie, consent);
+  const first = await book(90 * minute);
+  const second = await book(120 * minute);
+  f.reminders.tick();
+  f.moveTo(f.kind('confirmationCall', first.id).due_at);
+  f.reminders.tick();
+  const id = f.kind('confirmationCall', first.id).voice_id;
+  await f.voice.tick();
+  assert.equal(f.calls.filter(call => call.body?.action === 'outbound').length, 1);
+  await f.gateway(id, 'agora_bridge_start', { uid: '' });
+  await f.tool(id, 'details', {}, 409);
+  await f.gateway(id, 'agora_bridge_start');
+  assert.equal((await f.tool(id, 'details')).verified, true);
+  await f.tool(id, 'outcome', { outcome: 'confirmed' });
+  await f.gateway(id, 'call_hangup', { hangup_cause: 'NORMAL_CLEARING' });
+  assert.equal(f.store.db.get('SELECT count(*) n FROM reminder_attendance').n, 0);
+  await f.voice.tick();
+  f.advance(6000);
+  await f.voice.tick();
+  assert.equal(f.item(f.kind('confirmationCall', second.id).voice_id).status, 'cancelled');
+  assert.equal(f.calls.filter(call => call.body?.action === 'outbound').length, 1);
+  f.moveTo(f.config.outboundVoice.demoWindow.until);
+  assert.equal(f.reminders.bookingStatus(first.id, first.patientId).find(job => job.kind === 'voice').state, 'suppressed');
+
+  const reminderFrom = starts + 95 * minute;
+  f.moveTo(reminderFrom);
+  f.config.outboundVoice.demoWindow = { ...f.config.outboundVoice.demoWindow, from: reminderFrom,
+    until: reminderFrom + 40 * minute, kind: 'reminder' };
+  f.store.db.run('INSERT INTO audit_events(event,subject_id,occurred_at) VALUES(?,?,?)',
+    'pstn_demo_window_opened', String(reminderFrom), reminderFrom);
+  cookie = await f.request('/auth/login', null, { username: recipient, password });
+  const reminderBooking = await book(150 * minute);
+  f.reminders.tick();
+  f.moveTo(f.kind('confirmationCall', reminderBooking.id).due_at);
+  f.reminders.tick();
+  assert.equal(f.kind('confirmationCall', reminderBooking.id).reason, 'voice_ineligible');
+  const reminderDue = f.kind('voice', reminderBooking.id).due_at;
+  f.moveTo(reminderDue + 2 * minute);
+  f.reminders.tick();
+  const reminderId = f.kind('voice', reminderBooking.id).voice_id;
+  await f.voice.tick();
+  await f.gateway(reminderId, 'agora_bridge_start');
+  const details = await f.tool(reminderId, 'details');
+  assert.equal(details.minutesRemaining, 28);
+  assert.equal(details.purpose, 'appointment_reminder');
+  await f.gateway(reminderId, 'call_hangup', { hangup_cause: 'NO_ANSWER' });
+  assert.equal(f.item(reminderId).status, 'no_answer');
+  assert.equal(f.store.db.get('SELECT count(*) n FROM outbound_voice_attempts WHERE call_id=?', reminderId).n, 1);
 });
 
 test('configurable offsets are ordered and remain duration-based across daylight saving shifts', async t => {
   const f = await reminderFixture(t, { starts: Date.UTC(2030, 2, 10, 16), leadMs: 40 * hour, env: {
-    CITYHEALTH_REMINDER_WHATSAPP_HOURS_BEFORE: '30', CITYHEALTH_REMINDER_VOICE_HOURS_BEFORE: '3',
+    CITYHEALTH_REMINDER_WHATSAPP_HOURS_BEFORE: '30', CITYHEALTH_REMINDER_VOICE_MINUTES_BEFORE: '180',
     CITYHEALTH_REMINDER_JOIN_MINUTES_BEFORE: '22',
   } });
   f.reminders.tick();
-  assert.deepEqual(f.jobs().map(job => f.appointment.startsAt - job.due_at), [30 * hour, 3 * hour, 22 * minute]);
-  assert.throws(() => reminderConfig({ CITYHEALTH_REMINDER_JOIN_MINUTES_BEFORE: '90', CITYHEALTH_REMINDER_VOICE_HOURS_BEFORE: '1' }));
+  assert.deepEqual(f.jobs().filter(job => !job.confirmation_call).map(job => f.appointment.startsAt - job.due_at), [30 * hour, 3 * hour, 22 * minute]);
+  assert.throws(() => reminderConfig({ CITYHEALTH_REMINDER_JOIN_MINUTES_BEFORE: '90', CITYHEALTH_REMINDER_VOICE_MINUTES_BEFORE: '60' }));
+  assert.equal(reminderConfig({ CITYHEALTH_REMINDER_VOICE_HOURS_BEFORE: '2' }).offsets.voice, 30);
+  assert.equal(reminderConfig({}).standardWhatsApp, false);
   const spring = Date.UTC(2026, 2, 8, 6, 30);
   assert.equal(callingWindow(spring, 'America/New_York', 2, 4), Date.UTC(2026, 2, 8, 7));
   const fall = Date.UTC(2026, 10, 1, 6, 15);
@@ -85,7 +296,7 @@ test('short-notice bookings suppress elapsed reminders but can still use a timel
   await f.ready();
   f.reminders.tick();
   assert.deepEqual(f.jobs().map(job => [job.kind, job.status]), [
-    ['reminder','expired'], ['voice','expired'], ['join','dry_run'],
+    ['reminder','expired'], ['voice','expired'], ['join','dry_run'], ['voice','pending'],
   ]);
   assert.equal(f.kind('join').due_at, f.clock());
   assert.equal(f.kind('join').expires_at, f.appointment.startsAt - 5 * minute);
@@ -103,7 +314,7 @@ test('reschedule invalidates the old revision, recomputes the schedule, and canc
   assert.equal(moved.id, f.appointment.id);
   assert.ok(f.jobs().every(job => job.status === 'obsolete'));
   f.reminders.tick();
-  assert.deepEqual(f.jobs().slice(3).map(job => job.due_at - old.find(item => item.kind === job.kind).due_at), [30 * minute,30 * minute,30 * minute]);
+  assert.deepEqual(f.jobs().slice(old.length).map(job => job.due_at - old.find(item => item.kind === job.kind).due_at), [30 * minute,30 * minute,30 * minute]);
   await f.request(f.base + '/cancel', f.cookies.patient, {});
   assert.ok(f.jobs().every(job => job.status === 'obsolete'));
   assert.equal(f.store.db.get("SELECT count(*) AS n FROM whatsapp_events WHERE kind='rescheduled'").n, 1);
@@ -187,6 +398,7 @@ test('an authenticated dashboard confirmation suppresses even a queued voice cal
   f.reminders.tick();
   const call = f.kind('voice').voice_id;
   assert.ok(call);
+  await f.signIn('patient', 'otherPatient', 'doctor');
   await f.attendance(f.appointment.id, 'otherPatient', 404);
   await f.attendance(f.appointment.id, 'doctor', 403);
   const result = await f.attendance();
@@ -249,7 +461,8 @@ test('a follow-up must be confirmed against an owned completed appointment and r
   assert.equal(appointment.followUpFor, f.appointment.id);
   await f.request('/appointments', f.cookies.patient, { slotId: slots[1].id, followUpFor: f.appointment.id }, 409);
   f.reminders.tick();
-  assert.deepEqual(f.jobs(appointment.id).map(item => item.kind), ['followup','voice','join']);
+  assert.deepEqual(f.jobs(appointment.id).map(item => item.confirmation_call ? 'confirmationCall' : item.kind),
+    ['followup','voice','join','confirmationCall']);
   f.moveTo(f.kind('followup', appointment.id).due_at);
   f.reminders.tick();
   await f.wa.tick();
@@ -298,6 +511,7 @@ test('WhatsApp and voice worker hand-offs use their original provider adapters w
   await Promise.all([v.voice.tick(), v.voice.tick()]);
   assert.equal(v.calls.filter(call => call.body?.action === 'outbound').length, 1);
   await v.gateway(id, 'agora_bridge_start');
+  await v.signIn('patient');
   await v.confirm(id);
   await v.tool(id, 'outcome', { outcome: 'confirmed' });
   assert.equal(v.store.db.get('SELECT source FROM reminder_attendance').source, 'voice');
@@ -310,7 +524,7 @@ test('disabled, paused, preview and rate-limited admin routes cannot trigger pro
   off.reminders.tick();
   assert.equal(off.jobs().length, 0);
 
-  const f = await reminderFixture(t, { leadMs: 24 * hour + minute });
+  const f = await reminderFixture(t, { leadMs: 24 * hour + minute / 2 });
   await f.ready();
   await f.admin('', undefined, 403, 'patient');
   await f.admin('/reconcile', {});

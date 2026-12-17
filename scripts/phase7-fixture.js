@@ -98,7 +98,7 @@ async function voiceFixture(t, opts = {}) {
     const a = attempt(id);
     return post('/gateway', { event: state, appid: f.config.agora.appId, timestamp: Math.floor(f.clock() / 1000),
       direction: 'outbound', channel: a.channel, uid: String(a.pstn_uid), callid: a.provider_id || '',
-      from: caller, to: phone, ...props }, expected, header);
+      from: caller, to: opts.recipient || phone, ...props }, expected, header);
   };
   function tool(id, action, props = {}, expected = 200, header = null) {
     const a = attempt(id);

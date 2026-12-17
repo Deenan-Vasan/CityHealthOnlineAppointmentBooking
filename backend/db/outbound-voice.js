@@ -55,24 +55,31 @@ function outboundRepository(db, clock, avatarUid) {
       on ? policy : current.consent_version, on ? target.hash : current.destination_hash);
   }
 
-  function queue(appointment, target, preferences, kind, key, actor, dueAt, dryRun, expiresAt = Infinity) {
+  function queue(appointment, target, preferences, kind, key, actor, dueAt, dryRun, expiresAt = Infinity,
+    confirmationCall = false, demoWindowStart = null) {
     const existing = db.get('SELECT id FROM outbound_voice_calls WHERE event_key=?', key);
     if (existing) return find(existing.id);
     const id = randomBytes(16).toString('hex');
     const now = clock();
     db.run(`INSERT INTO outbound_voice_calls(id,event_key,booking_id,patient_id,slot_id,kind,actor_id,status,due_at,deadline_at,
-      created_at,updated_at,destination_hash,destination_verified_at,destination_masked,language,dry_run)
-      VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?)`,
+      created_at,updated_at,destination_hash,destination_verified_at,destination_masked,language,dry_run,confirmation_call,demo_window_start)
+      VALUES(?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?,?,?)`,
     id, key, appointment.id, appointment.patientId, appointment.slotId, kind, actor, dueAt,
     Math.min(appointment.startsAt, expiresAt, dueAt + (kind === 'test' ? 90000 : 86400000)), now, now, target.hash, target.verifiedAt,
-    target.masked, preferences.language, Number(dryRun));
+    target.masked, preferences.language, Number(dryRun), Number(confirmationCall), demoWindowStart);
     db.run("INSERT INTO outbound_voice_states(call_id,state,occurred_at) VALUES(?,'queued',?)", id, now);
-    audit(appointment.patientId, actor, id, kind === 'test' ? 'test_queued' : 'reminder_queued');
+    audit(appointment.patientId, actor, id, confirmationCall ? 'confirmation_queued' : kind === 'test' ? 'test_queued' : 'reminder_queued');
     return find(id);
   }
 
   function claim(item, limits) {
     const now = clock();
+    if (item.demo_window_start !== null && db.get(`SELECT count(*) AS n FROM outbound_voice_attempts a
+      JOIN outbound_voice_calls c ON c.id=a.call_id WHERE c.demo_window_start=?`, item.demo_window_start).n >= limits.demoWindow.limit) {
+      change(item.id, 'cancelled');
+      audit(item.patient_id, null, item.id, 'demo_window_limit');
+      return null;
+    }
     const counts = db.get(`SELECT
       count(*) FILTER (WHERE closed_at IS NULL) AS active,
       count(*) FILTER (WHERE a.created_at>?) AS cps,
@@ -88,7 +95,7 @@ function outboundRepository(db, clock, avatarUid) {
         db.get(`SELECT a.id FROM outbound_voice_attempts a JOIN outbound_voice_calls c ON c.id=a.call_id
           WHERE c.destination_hash=? AND a.closed_at IS NULL`, item.destination_hash)) return null;
     const clocked = db.get('SELECT count(*) AS n FROM outbound_voice_attempts WHERE call_id=?', item.id).n;
-    const ids = allocateIdentities(avatarUid);
+    const ids = allocateIdentities(avatarUid, 0x7fffffff);
     const inserted = db.run(`INSERT INTO outbound_voice_attempts(call_id,number,channel,pstn_uid,agent_uid,created_at,next_poll_at,lease_until)
       VALUES(?,?,?,?,?,?,?,?)`, item.id, clocked + 1, 'cityhealth-reminder-' + randomBytes(16).toString('hex'), ids.participantUid,
     ids.agentUid, now, now, now + 180000);
@@ -99,9 +106,10 @@ function outboundRepository(db, clock, avatarUid) {
 
   function publicCall(item) {
     const attendance = db.get('SELECT confirmed_at FROM outbound_voice_attendance WHERE call_id=?', item.id);
-    return { id: item.id, bookingId: item.booking_id, status: item.status, outcome: item.outcome, kind: item.kind,
+    return { id: item.id, bookingId: item.booking_id, status: item.status, outcome: item.outcome,
+      kind: item.confirmation_call ? 'confirmation' : item.kind,
       dryRun: Boolean(item.dry_run), maskedDestination: item.destination_masked, updatedAt: item.updated_at,
-      awaitingVerification: item.status === 'agent_active' && !item.verified_at && !item.stopped_at,
+      awaitingVerification: item.status === 'agent_active' && !item.verified_at && !item.stopped_at && item.demo_window_start === null,
       attendanceConfirmedAt: attendance?.confirmed_at ?? null };
   }
 

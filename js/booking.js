@@ -1158,6 +1158,7 @@ function renderVoiceNotifications(notifications) {
   list.replaceChildren();
   for (const [label, state] of [
     ['WhatsApp confirmation', notifications?.confirmation],
+    ['AI confirmation call', notifications?.confirmationCall?.state],
     ['WhatsApp appointment reminder', notifications?.reminder.state],
     ['WhatsApp join reminder', notifications?.join.state],
     ['AI reminder call', notifications?.voice.state],

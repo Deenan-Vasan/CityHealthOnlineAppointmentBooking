@@ -11,7 +11,8 @@ const projecting = `SELECT j.*,r.booking_id,r.patient_id,r.doctor_id,r.slot_id,r
 function reminderRepository(db, clock, config) {
   const owner = randomUUID();
   const control = () => db.get('SELECT * FROM reminder_control WHERE singleton=1');
-  const current = booking => db.get('SELECT * FROM reminder_revisions WHERE booking_id=? AND active=1', booking);
+  const revisionRows = `SELECT r.*,h.action FROM reminder_revisions r JOIN appointment_history h ON h.id=r.revision`;
+  const current = booking => db.get(revisionRows + ' WHERE r.booking_id=? AND r.active=1', booking);
   const confirmed = revision => db.get(`SELECT min(confirmed_at) AS at,group_concat(source) AS sources
     FROM reminder_attendance WHERE revision=?`, revision);
   const zone = patient => db.get('SELECT time_zone FROM reminder_patient_zones WHERE patient_id=?', patient)?.time_zone;
@@ -24,12 +25,12 @@ function reminderRepository(db, clock, config) {
   }
 
   function plan(revision, now) {
-    for (const item of reminderTimeline(revision, config.offsets)) {
+    for (const item of reminderTimeline(revision, config)) {
       const missed = item.missed || item.expiry <= now;
       const key = 'p8:' + revision.revision + ':' + item.kind + ':' + item.channel + ':' + item.offset;
-      db.run(`INSERT INTO reminder_jobs(revision,kind,channel,offset_minutes,event_key,due_at,expires_at,next_at,status,reason,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, revision.revision, item.kind, item.channel, item.offset, key,
-      item.due, item.expiry, item.due, missed ? 'expired' : 'pending', missed ? 'threshold_missed' : null, now);
+      db.run(`INSERT INTO reminder_jobs(revision,kind,channel,offset_minutes,event_key,due_at,expires_at,next_at,status,reason,updated_at,confirmation_call)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, revision.revision, item.kind, item.channel, item.offset, key,
+      item.due, item.expiry, item.due, missed ? 'expired' : 'pending', missed ? 'threshold_missed' : null, now, Number(Boolean(item.confirmationCall)));
     }
     db.run('UPDATE reminder_revisions SET planned=1 WHERE revision=?', revision.revision);
   }
@@ -50,7 +51,7 @@ function reminderRepository(db, clock, config) {
       db.run(`UPDATE reminder_jobs SET status='expired',reason='window_expired',lease_owner=NULL,lease_until=NULL,updated_at=?
         WHERE status IN ('pending','leased') AND expires_at<=?`, now, now);
       if (!enabled()) return false;
-      for (const revision of db.all(`SELECT * FROM reminder_revisions WHERE active=1 AND planned=0 ORDER BY revision LIMIT ?`, planLimit)) {
+      for (const revision of db.all(revisionRows + ' WHERE r.active=1 AND r.planned=0 ORDER BY r.revision LIMIT ?', planLimit)) {
         plan(revision, now);
       }
       return true;
@@ -102,10 +103,14 @@ function reminderRepository(db, clock, config) {
     const job = db.get(projecting + ' WHERE j.' + column + '=?', id);
     if (!job) return { allowed: true };
     if (!activeBooking(job) || job.status !== 'queued') return { allowed: false, reason: 'appointment_changed' };
+    if (config.demoVoiceOnly && channel === 'whatsapp') return { allowed: false, reason: 'provider_disabled' };
+    if (job.kind === 'reminder' && !config.standardWhatsApp) return { allowed: false, reason: 'provider_disabled' };
     if (!checkAttendance && channel === 'voice') return { allowed: true, deadline: job.expires_at };
     if (!enabled() || config.dryRun) return { allowed: false, reason: 'scheduler_paused', defer: true };
     if (job.expires_at <= clock()) return { allowed: false, reason: 'window_expired' };
-    if (channel === 'voice' && checkAttendance && confirmed(job.revision).at !== null) return { allowed: false, reason: 'attendance_confirmed' };
+    if (channel === 'voice' && checkAttendance && !job.confirmation_call && confirmed(job.revision).at !== null) {
+      return { allowed: false, reason: 'attendance_confirmed' };
+    }
     return { allowed: true, deadline: job.expires_at };
   }
 
@@ -128,7 +133,9 @@ function reminderRepository(db, clock, config) {
     db.run('UPDATE reminder_control SET paused=?,updated_by=?,updated_at=? WHERE singleton=1', Number(paused), user, clock());
   }
 
-  return { begin, bookingJobs, claim, finish, claimed, queue, current, confirmed, zone, activeBooking, delivery, enabled, liveDispatch, confirm, setZone, pause, control };
+  return { begin, bookingJobs, claim, finish, claimed, queue, current, confirmed, zone, activeBooking, delivery, enabled, liveDispatch, confirm, setZone, pause, control,
+    voiceJob: id => db.get(projecting + ' WHERE j.voice_id=?', id),
+    voiceJobByKey: key => db.get(projecting + ' WHERE j.event_key=?', key) };
 }
 
 module.exports = { reminderRepository, projecting };

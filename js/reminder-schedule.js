@@ -7,7 +7,8 @@ window.CityHealthSchedule = (() => {
   const zone = get('reminderTimeZone');
   const notice = get('reminderScheduleStatus');
   const auth = window.CityHealthAuth;
-  const kinds = { reminder: 'Appointment WhatsApp reminder', voice: 'AI reminder call', join: 'Consultation join reminder', followup: 'Follow-up WhatsApp reminder' };
+  const kinds = { confirmationCall: 'AI confirmation call', reminder: 'Appointment WhatsApp reminder',
+    voice: 'AI reminder call', join: 'Consultation join reminder', followup: 'Follow-up WhatsApp reminder' };
   const states = { pending: 'Scheduled', leased: 'Preparing', queued: 'Queued', dry_run: 'Dry run', suppressed: 'Skipped',
     expired: 'Missed', obsolete: 'Replaced', failed: 'Failed', unknown: 'Unconfirmed', accepted: 'Accepted by provider',
     sent: 'Sent', delivered: 'Delivered', read: 'Read', sending: 'Sending', starting: 'Starting', initiated: 'Dialing',
@@ -142,7 +143,9 @@ window.CityHealthSchedule = (() => {
         ['Worker', data.worker.healthy ? 'Healthy' : 'Awaiting heartbeat'],
         ['Last cycle', data.worker.lastRunAt ? CityHealthTime.format(data.worker.lastRunAt) : 'None'],
         ['Pending', data.counts.pending], ['Failed', data.counts.failed], ['Suppressed or expired', data.counts.suppressed], ['Simulated', data.counts.dryRun],
-        ...Object.entries(data.policy.offsets).map(([kind, offset]) => [labels[kind], offset + ' minutes before appointment']),
+        ...Object.entries(data.policy.offsets).map(([kind, offset]) => kind === 'confirmationCall' ?
+          ['AI confirmation call', '1 minute after booking'] :
+          [labels[kind], kind === 'reminder' && !data.policy.standardWhatsApp ? 'Disabled' : offset + ' minutes before appointment']),
       ]) stats.append(node('dt', key), node('dd', String(value)));
     }
 

@@ -37,6 +37,7 @@ function createBookingNotifications({ mobile, whatsapp, reminders, whatsappConfi
       confirmation: recorded ? confirmation : channel(confirmation, ready.whatsappConsent,
         ready.demo || ready.whatsappVerified),
       reminder: reminder('reminder'), join: reminder('join'), voice: reminder('voice', true),
+      confirmationCall: reminder('confirmationCall', true),
       setupIncomplete: !ready.demo && (!ready.mobileVerified || (ready.whatsappConsent && !ready.whatsappVerified)),
     };
   }
@@ -62,16 +63,19 @@ function notificationAnnouncement(status, startsAt) {
     provider_unavailable: 'WhatsApp delivery is temporarily unavailable.',
     skipped: 'A WhatsApp confirmation is unavailable for this appointment.',
   };
-  const defaultCallTime = startsAt - status.voice.dueAt === 120 * 60_000;
+  const defaultCallTime = startsAt - status.voice.dueAt === 30 * 60_000;
   const voice = {
-    scheduled: 'An automated reminder call is planned' + (defaultCallTime ? ' for two hours before your appointment' : '') +
+    scheduled: 'An automated reminder call is planned' + (defaultCallTime ? ' for thirty minutes before your appointment' : '') +
       ', subject to attendance confirmation and delivery rules.',
     queued: 'An automated reminder call is queued, subject to attendance confirmation and delivery rules.',
     disabled: 'Automated reminder calling is disabled.',
   };
-  const simulated = [status.confirmation, status.voice.state, status.reminder.state, status.join.state].includes('dry_run');
+  const call = status.confirmationCall?.state;
+  const simulated = [status.confirmation, status.voice.state, status.reminder.state, status.join.state, call].includes('dry_run');
   return [
     whatsapp[status.confirmation],
+    call === 'scheduled' && 'An automated call to confirm your booking is planned, subject to calling hours.',
+    call === 'queued' && 'An automated call to confirm your booking is queued.',
     voice[status.voice.state],
     simulated && 'Any notifications marked dry run are simulations.',
     status.setupIncomplete && 'You can complete notification setup in your patient dashboard.',

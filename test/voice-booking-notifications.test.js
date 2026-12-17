@@ -69,9 +69,10 @@ test('both channels use the outbox and current revision, and attendance suppress
   assert.equal(notifications.confirmation, 'queued');
   assert.equal(notifications.reminder.state, 'scheduled');
   assert.equal(notifications.voice.state, 'scheduled');
-  assert.match(f.speeches[0], /WhatsApp confirmation is queued.*automated reminder call is planned for two hours before/);
+  assert.match(f.speeches[0], /WhatsApp confirmation is queued.*automated reminder call is planned for thirty minutes before/);
   assert.doesNotMatch(f.speeches[0], /1202555|MRN|Synthetic patient/);
-  assert.equal(f.jobs(appointment.id).length, 3);
+  assert.equal(f.jobs(appointment.id).length, 4);
+  assert.equal(notifications.confirmationCall.state, 'scheduled');
   const detail = f.notifications.readiness(f.patient.id);
   assert.equal(detail.mobileVerified, true);
   assert.equal(detail.whatsappVerified, true);
@@ -147,7 +148,8 @@ test('dry run reports simulations and short-notice cutoffs without contacting pr
     CITYHEALTH_REMINDERS_DRY_RUN: 'true', CITYHEALTH_OUTBOUND_VOICE_DRY_RUN: 'true',
   } });
   await f.ready();
-  const { appointment, notifications } = await f.confirm({ startsAt: f.clock() + hour });
+  f.advance(5 * 60000);
+  const { appointment, notifications } = await f.confirm({ startsAt: f.clock() + 25 * 60000 });
   assert.equal(notifications.confirmation, 'dry_run');
   assert.equal(notifications.reminder.state, 'expired');
   assert.equal(notifications.voice.state, 'expired');

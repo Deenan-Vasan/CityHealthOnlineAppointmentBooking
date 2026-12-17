@@ -12,17 +12,19 @@ function createReminders({ db, repo, clock, config, whatsapp, voice, whatsappCon
     if (!repo.activeBooking(job)) return { status: 'obsolete', reason: 'appointment_changed' };
     if (job.expires_at <= now) return { status: 'expired', reason: 'window_expired' };
     if (job.channel === 'voice') {
-      if (repo.confirmed(job.revision).at !== null) return { status: 'suppressed', reason: 'attendance_confirmed' };
+      if (!job.confirmation_call && repo.confirmed(job.revision).at !== null) return { status: 'suppressed', reason: 'attendance_confirmed' };
       if (!voiceConfig.enabled || voiceConfig.emergencyStop) return { status: 'suppressed', reason: 'provider_disabled' };
       let allowed = false;
-      try { voice.eligible(job.booking_id, !config.dryRun && !voiceConfig.dryRun); allowed = true; }
+      try { voice.eligible(job.booking_id, !config.dryRun && !voiceConfig.dryRun, job); allowed = true; }
       catch (error) { if (!(error instanceof HttpError)) throw error; }
       if (!allowed) return { status: 'suppressed', reason: 'voice_ineligible' };
       const next = voice.callingTime(job.patient_id, now, job.expires_at);
       if (next === null) return { status: 'suppressed', reason: 'quiet_hours' };
       if (next > now) return { status: 'pending', reason: 'quiet_hours', next };
     } else {
-      if (!whatsappConfig.enabled) return { status: 'suppressed', reason: 'provider_disabled' };
+      if (config.demoVoiceOnly || !whatsappConfig.enabled || (job.kind === 'reminder' && !config.standardWhatsApp)) {
+        return { status: 'suppressed', reason: 'provider_disabled' };
+      }
       if (!whatsapp.repo.verifiedDestination(job.patient_id)) return { status: 'suppressed', reason: 'verified_consent_required' };
       if (!whatsappConfig.dryRun && !config.dryRun && !whatsappConfig.templates[job.kind]?.definition) {
         return { status: 'suppressed', reason: 'template_unavailable' };
@@ -54,7 +56,7 @@ function createReminders({ db, repo, clock, config, whatsapp, voice, whatsappCon
       }
       const input = { kind: job.kind, bookingId: job.booking_id, idempotencyKey: job.event_key,
         dueAt: clock(), expiresAt: job.expires_at };
-      if (job.channel === 'voice') repo.queue(job, voice.enqueueScheduledReminder(input).id);
+      if (job.channel === 'voice') repo.queue(job, voice.enqueueScheduledReminder({ ...input, confirmationCall: Boolean(job.confirmation_call) }).id);
       else repo.queue(job, whatsapp.repo.enqueueScheduledReminder(input));
     });
   }
@@ -83,11 +85,12 @@ function createReminders({ db, repo, clock, config, whatsapp, voice, whatsappCon
   function bookingStatus(booking, patient, plan = false) {
     const now = clock();
     return repo.bookingJobs(booking, patient, plan).map(job => {
+      const kind = job.confirmation_call ? 'confirmationCall' : job.kind;
       const result = decision(job, Math.max(now, job.next_at));
       const simulated = config.dryRun || (job.channel === 'voice' ? voiceConfig.dryRun : whatsappConfig.dryRun);
       const template = job.channel === 'whatsapp' && !simulated ? whatsapp.templateStatus(job.kind) : null;
       if (job.status === 'queued' && job.delivery_state && job.delivery_state !== 'queued') {
-        return { kind: job.kind, state: job.delivery_state, dueAt: job.next_at, simulated };
+        return { kind, state: job.delivery_state, dueAt: job.next_at, simulated };
       }
       let state = job.status;
       if (state === 'pending' || state === 'leased' || state === 'queued') {
@@ -98,7 +101,7 @@ function createReminders({ db, repo, clock, config, whatsapp, voice, whatsappCon
         } else if (template && template !== 'approved') state = template;
         else state = simulated ? 'dry_run' : state === 'queued' ? 'queued' : 'scheduled';
       }
-      return { kind: job.kind, state, dueAt: result.next ?? job.next_at, simulated };
+      return { kind, state, dueAt: result.next ?? job.next_at, simulated };
     });
   }
 
@@ -113,7 +116,7 @@ function createReminders({ db, repo, clock, config, whatsapp, voice, whatsappCon
     return { enabled: repo.enabled(), dryRun: config.dryRun, timeZone: repo.zone(patient) || voiceConfig.timeZone,
       timeZones: availableZones, appointments: upcoming.map(item => ({ ...item, followUp: Boolean(item.followUp),
         reminders: rows.filter(job => job.booking_id === item.bookingId)
-          .map(job => ({ kind: job.kind, channel: job.channel, dueAt: job.due_at, nextAt: job.next_at,
+          .map(job => ({ kind: job.confirmation_call ? 'confirmationCall' : job.kind, channel: job.channel, dueAt: job.due_at, nextAt: job.next_at,
             status: job.status, delivery: job.delivery_state })) })) };
   }
 
@@ -133,7 +136,8 @@ function createReminders({ db, repo, clock, config, whatsapp, voice, whatsappCon
       count(*) FILTER (WHERE j.status='dry_run' OR ${providerStatus}='dry_run') AS dryRun
       FROM reminder_jobs j`);
     return { available: config.enabled, enabled: repo.enabled(), paused: Boolean(status.paused), dryRun: config.dryRun,
-      policy: { offsets: config.offsets, windowStart: voiceConfig.windowStart, windowEnd: voiceConfig.windowEnd,
+      policy: { offsets: config.offsets, standardWhatsApp: config.standardWhatsApp,
+        windowStart: voiceConfig.windowStart, windowEnd: voiceConfig.windowEnd,
         defaultTimeZone: voiceConfig.timeZone, interval: config.interval, attempts: config.maxAttempts, batch: config.batch },
       counts, worker: { lastRunAt: status.last_run_at ?? null,
         healthy: status.heartbeat_at !== null && status.heartbeat_at + config.leaseMs > clock() } };

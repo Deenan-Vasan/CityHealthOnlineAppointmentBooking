@@ -54,3 +54,18 @@ For each submission, check that the originating action succeeds independently of
 - **Trigger** — 24 hours before the follow-up appointment. Verify that the normal appointment reminder is suppressed for the same follow-up and cancellation suppresses future sends.
 - **Ordered parameters (7)** — Patient display name, follow-up Booking ID, doctor name, follow-up date, follow-up time with timezone, consultation type, previous consultation date in the same timezone.
 - **Delivery evidence** — Match the follow-up ID and prior consultation date to their distinct records and verify only the follow-up reminder reaches the handset.
+
+## Revised scheduler policy
+
+| Notification | Required trigger |
+| --- | --- |
+| WhatsApp appointment confirmation | Immediately after a successful booking commit |
+| AI PSTN confirmation call | One minute after booking |
+| WhatsApp reschedule | Immediately after a successful reschedule commit |
+| WhatsApp cancellation | Immediately after a successful cancellation commit |
+| AI PSTN reminder call | 30 minutes before the appointment |
+| WhatsApp consultation join | 15 minutes before the appointment |
+| WhatsApp consultation summary | After doctor approval |
+| WhatsApp follow-up reminder | 24 hours before the follow-up appointment |
+
+Keep the standard 24-hour WhatsApp appointment reminder off by default and retain its approved template for optional use. Consultation join and summary delivery require a permanent authorized HTTPS dashboard origin. Scheduled WhatsApp and AI PSTN calls require separate live approval.

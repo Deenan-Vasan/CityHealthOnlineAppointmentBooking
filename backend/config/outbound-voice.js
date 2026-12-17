@@ -66,7 +66,7 @@ function outboundVoiceConfig(env, agora, whatsapp) {
     authId, authSecret, testNumbers, countries, languages, timeZone, windowStart, windowEnd,
     maxAttempts: number('MAX_ATTEMPTS', 2, 1, 3), concurrency: number('CONCURRENCY', 1, 1, 10),
     cps: number('CPS', 1, 1, 5), daily: number('PATIENT_ATTEMPTS_PER_DAY', 2, 1, 4),
-    policy: 'automated-reminder-voice-v1' };
+    policy: 'automated-appointment-voice-v2' };
 }
 
 module.exports = { outboundVoiceConfig };

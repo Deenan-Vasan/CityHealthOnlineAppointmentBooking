@@ -12,13 +12,14 @@ async function reminderFixture(t, options = {}) {
     liveMock: options.liveMock ?? true, extraTemplates: {
       cityhealth_appointment_reminder: template, cityhealth_consultation_join: template, cityhealth_followup_reminder: template, ...options.extraTemplates,
     },
-    env: { CITYHEALTH_REMINDERS_ENABLED: 'true', CITYHEALTH_REMINDERS_DRY_RUN: 'true', ...options.env },
+    env: { CITYHEALTH_REMINDERS_ENABLED: 'true', CITYHEALTH_REMINDERS_DRY_RUN: 'true',
+      CITYHEALTH_REMINDER_WHATSAPP_ENABLED: 'true', ...options.env },
   });
   const reminders = f.app.locals.reminders;
   const db = f.store.db;
   const jobs = (bookingId = f.appointment.id) => db.all(`SELECT j.* FROM reminder_jobs j JOIN reminder_revisions r ON r.revision=j.revision
     WHERE r.booking_id=? ORDER BY j.id`, bookingId);
-  const kind = (name, bookingId) => jobs(bookingId).filter(item => item.kind === name).at(-1);
+  const kind = (name, bookingId) => jobs(bookingId).filter(item => (item.confirmation_call ? 'confirmationCall' : item.kind) === name).at(-1);
   const moveTo = time => f.advance(time - f.clock());
   const patient = (path = '', body, expected, role = 'patient') =>
     f.request('/patients/me/reminders' + path, f.cookies[role], body, expected);

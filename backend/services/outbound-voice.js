@@ -26,22 +26,43 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
   const digest = value => createHmac('sha256', config.secret).update(value).digest('hex');
   const toolToken = channel => digest('tool:' + channel);
   const languageDefault = Object.keys(config.languages)[0];
+  const demoActivation = from => db.get(`SELECT min(occurred_at) AS at FROM audit_events
+    WHERE event='pstn_demo_window_opened' AND subject_id=?`, String(from)).at;
+  if (config.demoWindow && clock() < config.demoWindow.until) db.transaction(() => {
+    const { from } = config.demoWindow;
+    if (demoActivation(from) === null) db.run('INSERT INTO audit_events(event,subject_id,occurred_at) VALUES(?,?,?)',
+      'pstn_demo_window_opened', String(from), Math.max(from, clock()));
+  });
   function callingTime(patient, time, until) {
     return callingWindow(time, scheduling?.zone(patient) || config.timeZone, config.windowStart, config.windowEnd, until);
   }
 
   const allowedAt = (time, patient) => callingTime(patient, time, time + 1) === time;
 
-  const destination = patient => registeredDestination?.(patient) || contacts.verifiedDestination(patient);
+  function destination(patient) {
+    const target = registeredDestination?.(patient);
+    if (!config.demoRecipients) return target || contacts.verifiedDestination(patient);
+    if (!target?.synthetic || !config.demoRecipients.has(target.phone)) return null;
+    // Bind consent to the demo destination without marking mobile ownership verified.
+    return { ...target, verifiedAt: target.verifiedAt ?? 0 };
+  }
 
   function setConsent(patient, target, language, enabled) {
+    if (enabled && config.demoRecipients) {
+      target = destination(patient);
+      if (!target) throw new HttpError(409, 'Choose the allowlisted synthetic call destination.');
+    }
     repo.setConsent(patient, target, config.policy, language || languageDefault, enabled);
   }
 
   function notificationStatus(patient) {
     const target = destination(patient);
     const preference = repo.preference(patient);
+    const demoWindow = config.demoWindow;
+    const demoAuthorized = Boolean(config.enabled && !config.emergencyStop && demoWindow && target?.phone === demoWindow.phone &&
+      clock() >= demoWindow.from && clock() < demoWindow.until);
     return { enabled: config.enabled && !config.emergencyStop, dryRun: config.dryRun, verifiedNumber: target?.verifiedAt ? target.masked : null,
+      demoAuthorized,
       optedIn: Boolean(preference?.enabled && target && preference.destination_hash === target.hash &&
         preference.destination_verified_at === target.verifiedAt && preference.consent_version === config.policy),
       consentAt: preference?.enabled ? preference.changed_at : null, policy: config.policy,
@@ -63,7 +84,19 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
     return profile(patient);
   }
 
-  function eligible(bookingId, live = !config.dryRun) {
+  function demoEligible(job, appointment, target) {
+    const window = config.demoWindow;
+    const now = clock();
+    const kind = job?.confirmation_call ? 'confirmation' : 'reminder';
+    const activated = window ? demoActivation(window.from) : null;
+    return Boolean(window && now >= window.from && now < window.until && target?.synthetic && target.phone === window.phone &&
+      activated !== null &&
+      job?.channel === 'voice' && kind === window.kind && job.booking_id === appointment.id &&
+      job.due_at >= window.from && job.due_at < window.until && scheduling.activeBooking(job) &&
+      db.get('SELECT 1 FROM appointments WHERE id=? AND created_at>=? AND created_at<?', appointment.id, activated, window.until));
+  }
+
+  function eligible(bookingId, live = !config.dryRun, job = null) {
     if (!config.enabled || config.emergencyStop) throw new HttpError(503, 'Outbound calling is disabled.');
     const appointment = appointments.find(bookingId);
     if (!appointment || appointment.status !== 'scheduled' || appointment.startsAt <= clock()) {
@@ -71,7 +104,9 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
     }
     const target = destination(appointment.patientId);
     const preferences = repo.preference(appointment.patientId);
-    if (!target?.verifiedAt || (live && !permitsLive(target.phone, target.synthetic)) || !preferences?.enabled || preferences.consent_version !== config.policy ||
+    const authorized = config.demoRecipients ? demoEligible(job, appointment, target) :
+      target?.verifiedAt && (!live || permitsLive(target.phone, target.synthetic));
+    if (!authorized || !preferences?.enabled || preferences.consent_version !== config.policy ||
         target.hash !== preferences.destination_hash || target.verifiedAt !== preferences.destination_verified_at ||
         !Object.hasOwn(config.languages, preferences.language)) {
       throw new HttpError(409, 'Current voice-call consent and a verified destination are required.');
@@ -85,7 +120,9 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
   function callContext(item, dispatch = false) {
     const scheduled = scheduling?.delivery('voice', item.id, dispatch);
     if (scheduled && !scheduled.allowed) throw new HttpError(409, 'This reminder is no longer eligible.');
-    const context = eligible(item.booking_id, !item.dry_run);
+    if (item.demo_window_start !== (config.demoWindow?.from ?? null)) throw new HttpError(409, 'Call authorization expired.');
+    const demoJob = config.demoWindow ? scheduling.voiceJob(item.id) : null;
+    const context = eligible(item.booking_id, !item.dry_run, demoJob);
     if (item.dry_run !== Number(config.dryRun) || item.slot_id !== context.appointment.slotId ||
         item.destination_hash !== context.target.hash || item.destination_verified_at !== context.target.verifiedAt ||
         item.language !== context.preferences.language || item.stopped_at || item.deadline_at <= clock() ||
@@ -127,15 +164,21 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
     });
   }
 
-  function enqueueScheduledReminder({ bookingId, dueAt, idempotencyKey, expiresAt }) {
+  function enqueueScheduledReminder({ bookingId, dueAt, idempotencyKey, expiresAt, confirmationCall = false }) {
     if (!validKey(idempotencyKey) || !idempotencyKey.startsWith('p8:') ||
         !Number.isSafeInteger(dueAt) || !Number.isSafeInteger(expiresAt) || expiresAt <= Math.max(dueAt, clock())) {
       throw new HttpError(400, 'Invalid scheduled voice reminder.');
     }
-    const { appointment, target, preferences } = eligible(bookingId);
+    const demoJob = config.demoWindow ? scheduling.voiceJobByKey(idempotencyKey) : null;
+    const { appointment, target, preferences } = eligible(bookingId, !config.dryRun, demoJob);
+    if (config.demoWindow) {
+      if (Boolean(demoJob.confirmation_call) !== confirmationCall) throw new HttpError(409, 'Call purpose changed.');
+      expiresAt = Math.min(expiresAt, config.demoWindow.until);
+    }
     if (expiresAt >= appointment.startsAt) throw new HttpError(409, 'Reminder must precede the appointment.');
-    const key = 'reminder:' + bookingId + ':' + idempotencyKey;
-    return repo.publicCall(repo.queue(appointment, target, preferences, 'reminder', key, null, dueAt, config.dryRun, expiresAt));
+    const key = confirmationCall ? 'confirmation:' + bookingId : 'reminder:' + bookingId + ':' + idempotencyKey;
+    return repo.publicCall(repo.queue(appointment, target, preferences, 'reminder', key, null, dueAt, config.dryRun,
+      expiresAt, confirmationCall, config.demoWindow?.from ?? null));
   }
 
   function verify(patient, id) {
@@ -165,20 +208,28 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
       }
       const optOut = record && body.outcome === 'opted_out';
       const { appointment } = optOut ? { appointment: null } : callContext(item);
+      const demoVerified = item.demo_window_start !== null && item.status === 'agent_active' && !item.stopped_at;
+      const verified = Boolean(item.verified_at || demoVerified);
       if (!record) {
-        if (!item.verified_at) return { verified: false, instruction: 'Ask the caller to confirm this call in their signed-in CityHealth dashboard.' };
+        if (!verified) return { verified: false, instruction: 'Ask the caller to confirm this call in their signed-in CityHealth dashboard.' };
         const timeZone = scheduling?.zone(item.patient_id) || config.timeZone;
         return { verified: true, doctor: appointment.doctorName,
           appointment: new Intl.DateTimeFormat(item.language, { dateStyle: 'full', timeStyle: 'short', timeZone })
-            .format(appointment.startsAt), timeZone, dashboard: config.publicOrigin + '/dashboard' };
+            .format(appointment.startsAt), timeZone, consultationType: 'Online consultation',
+          time: new Intl.DateTimeFormat(item.language, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short', timeZone })
+            .format(appointment.startsAt), minutesRemaining: Math.max(1, Math.round((appointment.startsAt - clock()) / 60000)),
+          purpose: item.confirmation_call ? 'booking_confirmation' : 'appointment_reminder',
+          dashboard: config.publicOrigin + '/dashboard' };
       }
-      if (!outcomes.has(body.outcome) || (requiresIdentity.has(body.outcome) && !item.verified_at)) {
+      if (!outcomes.has(body.outcome) || (requiresIdentity.has(body.outcome) && !verified)) {
         throw new HttpError(403, 'This response requires a verified participant.');
       }
       if (item.outcome && body.outcome !== 'opted_out') throw new HttpError(409, 'An outcome is already recorded.');
       db.run('INSERT INTO outbound_voice_tools VALUES(?,?,?)', attempt.id, body.requestId, body.outcome);
       db.run('UPDATE outbound_voice_calls SET outcome=?,updated_at=? WHERE id=?', body.outcome, clock(), item.id);
-      if (body.outcome === 'confirmed') db.run('INSERT INTO outbound_voice_attendance VALUES(?,?) ON CONFLICT DO NOTHING', item.id, clock());
+      if (body.outcome === 'confirmed' && !item.confirmation_call && !demoVerified) {
+        db.run('INSERT INTO outbound_voice_attendance VALUES(?,?) ON CONFLICT DO NOTHING', item.id, clock());
+      }
       const preferences = optOut ? repo.preference(item.patient_id) : null;
       if (optOut && preferences?.destination_hash === item.destination_hash &&
           preferences.destination_verified_at === item.destination_verified_at) {
@@ -213,11 +264,15 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
           (body.channel && body.channel !== attempt.channel) || (body.uid && String(body.uid) !== String(attempt.pstn_uid)) ||
           typeof body.to !== 'string' || !contacts.matchesDestination(body.to, item.destination_hash) ||
           body.from !== config.sip.callerId || (attempt.provider_id && body.callid && attempt.provider_id !== body.callid)) return;
+      if (item.demo_window_start !== null && body.event === 'agora_bridge_start' &&
+          (!body.callid || body.channel !== attempt.channel || String(body.uid) !== String(attempt.pstn_uid))) return;
       if (body.callid && (!identifier.test(body.callid) || (repo.byProvider(body.callid)?.id ?? attempt.id) !== attempt.id)) return;
       const key = createHash('sha256').update(JSON.stringify([attempt.id, body.event, body.timestamp, body.callid || ''])).digest('hex');
       const inserted = db.run(`INSERT INTO outbound_voice_states(call_id,attempt_id,state,occurred_at,event_key)
         VALUES(?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING`, item.id, attempt.id, body.event, body.timestamp * 1000, key);
       if (!inserted.changes) return;
+      logger.info?.('CityHealth PSTN lifecycle', { callId: item.id, attempt: attempt.number,
+        event: body.event, providerCallId: body.callid || attempt.provider_id || null });
       if (body.callid && !attempt.provider_id) {
         db.run('UPDATE outbound_voice_attempts SET provider_id=? WHERE id=?', body.callid, attempt.id);
       }
@@ -242,7 +297,8 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
   }
 
   function terminal(item, attempt, status, outcome) {
-    const canRetry = item.kind === 'reminder' && !item.outcome && !item.stopped_at && ['busy','no_answer'].includes(status) &&
+    const canRetry = item.kind === 'reminder' && !item.confirmation_call && item.demo_window_start === null &&
+      !item.outcome && !item.stopped_at && ['busy','no_answer'].includes(status) &&
       attempt.number < config.maxAttempts && clock() + 15 * 60000 < item.deadline_at && !config.emergencyStop;
     if (canRetry) {
       db.run('UPDATE outbound_voice_calls SET due_at=?,verified_at=NULL WHERE id=?', clock() + 15 * 60000, item.id);
@@ -268,7 +324,9 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
       return;
     }
     try {
-      agentId = await provider.startAgent(attempt, item.language, toolToken(attempt.channel), attempt.lease_until);
+      agentId = await provider.startAgent(attempt, item.language, toolToken(attempt.channel), attempt.lease_until,
+        Boolean(item.confirmation_call), item.demo_window_start !== null);
+      logger.info?.('CityHealth outbound agent started', { callId: item.id, attempt: attempt.number, agentId });
       db.run('UPDATE outbound_voice_attempts SET agent_id=?,next_poll_at=? WHERE id=?', agentId, clock(), attempt.id);
     } catch {
       // The engine may have started the agent despite a lost response. Reconcile by channel without dialing.
@@ -326,6 +384,7 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
           if (latest.provider_id && latest.provider_id !== response.callid) throw new Error('Conflicting provider identity');
           db.run('UPDATE outbound_voice_attempts SET provider_id=? WHERE id=?', response.callid, attempt.id);
           if (!call.stopped_at) repo.progress(call, 'answered');
+          logger.info?.('CityHealth PSTN call connected', { callId: call.id, attempt: attempt.number, providerCallId: response.callid });
         } else if (response?.success === false && !latest.provider_id) {
           db.run('UPDATE outbound_voice_attempts SET pstn_ended=1 WHERE id=?', attempt.id);
           const outcome = response.reason === 'Busy' ? 'busy' : 'provider_failure';
@@ -333,6 +392,8 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
         } else throw new Error('Unrecognized PSTN response');
       });
     } catch (error) {
+      logger.warn('CityHealth PSTN request failed', { callId: item.id, attempt: attempt.number,
+        httpStatus: Number.isInteger(error.status) && error.status > 0 ? error.status : null });
       db.transaction(() => {
         const latest = repo.attempt(attempt.id);
         const call = repo.find(item.id);
@@ -375,6 +436,7 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
         const state = item.outcome === 'unknown' ? 'unknown' : item.outcome ? 'completed' : 'cancelled';
         repo.change(item.id, state, item.outcome || 'unknown');
       }
+      logger.info?.('CityHealth outbound resources closed', { callId: item.id, attempt: attempt.number });
     }
   }
 
@@ -428,9 +490,9 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
       .map(attempt => once(attempt, () => maintain(attempt, restart)));
     if (!restart && config.enabled && !config.emergencyStop) {
       const allowScheduled = !scheduling || scheduling.liveDispatch();
-      const due = db.all(`SELECT c.id FROM outbound_voice_calls c WHERE c.status='queued' AND c.due_at<=?
+      const due = db.all(`SELECT c.id FROM outbound_voice_calls c WHERE c.status='queued' AND c.due_at<=? AND c.demo_window_start IS ?
         AND (?=1 OR NOT EXISTS (SELECT 1 FROM reminder_jobs j WHERE j.voice_id=c.id)) ORDER BY c.due_at LIMIT 30`,
-      now, Number(allowScheduled));
+      now, config.demoWindow?.from ?? null, Number(allowScheduled));
       for (const { id } of due) {
         const claimed = db.transaction(() => {
           const item = repo.find(id);

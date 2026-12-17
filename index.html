@@ -318,8 +318,8 @@
               <button class="btn btn-outline" type="button" id="mobileWhatsAppRefresh" hidden>Check verification</button>
             </div>
             <div class="site-mobile-channel">
-              <h3>AI reminder calls</h3>
-              <p>Attendance reminders and requests to reschedule or cancel. A call does not change your appointment.</p>
+              <h3>AI appointment calls</h3>
+              <p>Allow an automated call to confirm a new booking and a reminder call before the appointment.</p>
               <label for="mobileVoiceLanguage">Call language</label>
               <select id="mobileVoiceLanguage"></select>
               <p id="mobileVoiceState"></p>
@@ -353,19 +353,19 @@
           <details id="whatsAppActivity"><summary>Notification history</summary><ul id="whatsAppHistory"></ul></details>
         </section>
         <section class="site-card" id="voiceReminderPanel" aria-labelledby="voiceReminderTitle" hidden>
-          <h2 id="voiceReminderTitle">AI reminder calls</h2>
+          <h2 id="voiceReminderTitle">AI appointment calls</h2>
           <p id="voiceReminderStatus" role="status"></p>
           <p id="voiceReminderIdentity"></p>
           <form id="voiceReminderConsent" method="post" hidden>
             <label for="voiceReminderLanguage">Call language</label><select id="voiceReminderLanguage"></select>
             <label class="site-whatsapp-check"><input name="consent" type="checkbox" required>
-              I agree to receive automated CityHealth appointment reminder calls at my verified number.
+              I agree to receive automated CityHealth appointment confirmation and reminder calls at my verified number.
             </label>
-            <button class="btn btn-outline" type="submit">Enable AI reminder calls</button>
+            <button class="btn btn-outline" type="submit">Enable AI appointment calls</button>
           </form>
           <div class="site-actions">
             <button class="btn btn-outline" type="button" id="voiceReminderRevoke" hidden>Withdraw voice consent</button>
-            <button class="btn btn-outline" type="button" id="voiceReminderRefresh">Refresh reminder calls</button>
+            <button class="btn btn-outline" type="button" id="voiceReminderRefresh">Refresh calls</button>
           </div>
           <p id="voiceReminderFeedback" role="status"></p>
           <ul id="voiceReminderHistory"></ul>

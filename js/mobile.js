@@ -194,12 +194,12 @@ window.CityHealthMobile = (() => {
     whatsappVerify.hidden = !data.whatsappConsent || data.whatsappVerified || !data.whatsappCanVerify;
     whatsappRefresh.hidden = whatsappVerify.hidden;
     if (whatsappVerify.hidden) clearWhatsAppCode();
-    get('mobileVoiceState').textContent = (data.voiceConsent ? 'AI reminder call consent saved.' : 'AI reminder call consent is off.') +
-      (data.demo ? ' Live calling disabled.' : '');
+    get('mobileVoiceState').textContent = (data.voiceConsent ? 'AI appointment call consent saved.' : 'AI appointment call consent is off.') +
+      (data.demo ? (data.demoVoiceAuthorized ? ' Controlled PSTN window active.' : ' Live calling disabled.') : '');
     voiceLanguage.replaceChildren(...data.voiceLanguages.map(language => new Option(language, language)));
     voiceLanguage.value = data.voiceLanguage;
     voiceLanguage.disabled = data.voiceConsent;
-    voiceButton.textContent = data.voiceConsent ? 'Withdraw AI call consent' : 'Allow AI reminder calls';
+    voiceButton.textContent = data.voiceConsent ? 'Withdraw AI call consent' : 'Allow AI confirmation and reminder calls';
 
     renderHistory(data);
   }
@@ -214,7 +214,8 @@ window.CityHealthMobile = (() => {
       })),
       ...data.whatsappReplies.map(item => ({ label: 'WhatsApp reply · ' + item.action, time: item.occurredAt,
         appointment: item.action === 'confirm' ? null : item.bookingId })),
-      ...data.voiceHistory.map(item => ({ label: 'AI reminder call · ' + (item.outcome || item.status), time: item.updatedAt,
+      ...data.voiceHistory.map(item => ({ label: (item.kind === 'confirmation' ? 'AI confirmation call' : 'AI reminder call') +
+        ' · ' + (item.outcome || item.status), time: item.updatedAt,
         appointment: ['requested_reschedule','requested_cancellation'].includes(item.outcome) ? item.bookingId : null,
         call: item.awaitingVerification ? item.id : null })),
     ];

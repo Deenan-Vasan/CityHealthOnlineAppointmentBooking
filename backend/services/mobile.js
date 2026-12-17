@@ -252,7 +252,8 @@ function createMobile({ db, accounts, contacts, config, whatsappPolicy, clock, a
       const heldWhatsAppAuthorized = Boolean(contacts.demoDestination(row));
       return { demo, registeredMobile, mobileVerified, mockMobileVerification: false, whatsappConsent, whatsappVerified,
         authorizedTestDestination, heldWhatsAppAuthorized, voiceConsent: voice.optedIn,
-        voiceVerified: mobileVerified || whatsappVerified, setupIncomplete: false };
+        voiceVerified: mobileVerified || whatsappVerified || voice.demoAuthorized, demoVoiceAuthorized: voice.demoAuthorized,
+        setupIncomplete: false };
     }
     return { registeredMobile, mobileVerified, mockMobileVerification: Boolean(target?.synthetic), whatsappConsent, whatsappVerified,
       voiceConsent: voice.optedIn, voiceVerified: Boolean(voice.verifiedNumber),

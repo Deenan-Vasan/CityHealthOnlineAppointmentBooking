@@ -41,7 +41,7 @@ test('offline CLI bootstrap, real startup, shutdown and restart preserve a booki
       cli('migrate');
       const migrated = openDatabase(filename);
       try {
-        assert.equal(migrated.get('PRAGMA user_version').user_version, 9);
+        assert.equal(migrated.get('PRAGMA user_version').user_version, 10);
         assert.deepEqual(migrated.all('PRAGMA foreign_key_check'), []);
       } finally { migrated.close(); }
       cli('bootstrap-admin', ['phase9-admin', 'Synthetic Administrator'], adminPassword);

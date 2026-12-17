@@ -2,11 +2,12 @@
 
 const { minute } = require('../config/reminders');
 
-function reminderTimeline(revision, offsets) {
+function reminderTimeline(revision, { offsets, standardWhatsApp }) {
   const { starts_at: starts, booked_at: booked } = revision;
   const joinAt = starts - offsets.join * minute;
   const voiceAt = starts - offsets.voice * minute;
-  return [revision.follow_up ? 'followup' : 'reminder', 'voice', 'join'].map(kind => {
+  const kinds = [revision.follow_up ? 'followup' : 'reminder', 'voice', 'join'];
+  const jobs = kinds.filter(kind => kind !== 'reminder' || standardWhatsApp).map(kind => {
     const offset = offsets[kind];
     const base = starts - offset * minute;
     const due = kind === 'join' ? Math.max(base, booked) : base;
@@ -15,6 +16,13 @@ function reminderTimeline(revision, offsets) {
     return { kind, channel: kind === 'voice' ? 'voice' : 'whatsapp', offset, due, expiry,
       missed: due >= expiry || (kind !== 'join' && base < booked) };
   });
+  if (revision.action === 'booked') {
+    const due = booked - offsets.confirmationCall * minute;
+    const expiry = Math.min(due + 5 * minute, starts - 5 * minute);
+    jobs.push({ kind: 'voice', channel: 'voice', confirmationCall: true, offset: offsets.confirmationCall,
+      due, expiry, missed: due >= expiry });
+  }
+  return jobs;
 }
 
 function zoneName(timeZone) {
