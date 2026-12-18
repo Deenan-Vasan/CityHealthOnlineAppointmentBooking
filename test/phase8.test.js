@@ -184,6 +184,8 @@ test('bounded isolated PSTN acceptance checks consent, bridge identity and share
   const recipient = '+12025550255';
   const starts = Date.UTC(2030, 3, 1, 16);
   const from = starts - 40 * minute + 1;
+  const origin = 'https://cityhealth.agoraaidemo.in';
+  const pathSecret = 'e'.repeat(64);
   const env = {
     PORT: '3002', CITYHEALTH_DATABASE_PATH: filename, CITYHEALTH_MOBILE_VERIFICATION: 'demo',
     CITYHEALTH_MOBILE_SYNTHETIC_OUTBOX: outbox, CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS: recipient,
@@ -191,12 +193,23 @@ test('bounded isolated PSTN acceptance checks consent, bridge identity and share
     CITYHEALTH_WHATSAPP_DRY_RUN: 'true', CITYHEALTH_SCRIBE_ENABLED: 'false',
     CITYHEALTH_REMINDER_WHATSAPP_ENABLED: 'false', CITYHEALTH_REMINDERS_DRY_RUN: 'false',
     CITYHEALTH_DEV_PSTN_FROM: new Date(from).toISOString(), CITYHEALTH_DEV_PSTN_KIND: 'confirmation',
+    CITYHEALTH_DEV_PSTN_SAME_ORIGIN: 'true', CITYHEALTH_DEV_PSTN_GATEWAY_PATH_SECRET: pathSecret,
+    CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN: origin,
+    CITYHEALTH_OUTBOUND_VOICE_GATEWAY_CALLBACK_URL: origin + '/pstn/' + pathSecret,
   };
   assert.throws(() => loadConfig({ ...env, NODE_ENV: 'production' }), /unavailable in production/);
   const f = await reminderFixture(t, { filename, env, starts, leadMs: 40 * minute, recipient });
   const testConfig = { ...standards, ...env, CITYHEALTH_REMINDERS_ENABLED: 'true', CITYHEALTH_WHATSAPP_DATA_KEY: 'd'.repeat(64),
     AGORA_APP_ID: 'a'.repeat(32), AGORA_APP_CERTIFICATE: 'b'.repeat(32), OPENAI_API_KEY: 'synthetic' };
-  assert.throws(() => loadConfig({ ...testConfig, PORT: '3000' }), /isolated port 3002/);
+  assert.throws(() => loadConfig({ ...testConfig, PORT: '3000' }), /isolated demo/);
+  assert.throws(() => loadConfig({ ...testConfig, CITYHEALTH_DEV_PSTN_FROM: '' }), /isolated demo/);
+  assert.throws(() => loadConfig({ ...testConfig, CITYHEALTH_DEV_PSTN_SAME_ORIGIN: 'false' }), /Incomplete outbound voice/);
+  assert.throws(() => loadConfig({ ...testConfig, CITYHEALTH_OUTBOUND_VOICE_GATEWAY_RELAY_SECRET: pathSecret }), /distinct credentials/);
+  assert.throws(() => loadConfig({ ...testConfig, CITYHEALTH_OUTBOUND_VOICE_GATEWAY_CALLBACK_URL: origin + '/pstn/' + 'f'.repeat(64) }), /distinct credentials/);
+  const staged = loadConfig({ ...testConfig, CITYHEALTH_DEV_PSTN_FROM: '', CITYHEALTH_OUTBOUND_VOICE_ENABLED: 'false',
+    CITYHEALTH_REMINDERS_ENABLED: 'false' });
+  assert.equal(staged.outboundVoice.enabled, false);
+  assert.equal(staged.outboundVoice.demoWindow, undefined);
   assert.throws(() => loadConfig({ ...testConfig, CITYHEALTH_OUTBOUND_VOICE_TEST_NUMBERS: '+12025550256' }), /exact test recipient/);
   const policies = await f.request('/auth/mobile', null);
   const password = 'Synthetic PSTN test password';
@@ -232,13 +245,19 @@ test('bounded isolated PSTN acceptance checks consent, bridge identity and share
   f.reminders.tick();
   const id = f.kind('confirmationCall', first.id).voice_id;
   await f.voice.tick();
-  assert.equal(f.calls.filter(call => call.body?.action === 'outbound').length, 1);
+  const submissions = f.calls.filter(call => call.body?.action === 'outbound');
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0].body.webhook_url, origin + '/pstn/' + pathSecret);
   await f.gateway(id, 'agora_bridge_start', { uid: '' });
   await f.tool(id, 'details', {}, 409);
   await f.gateway(id, 'agora_bridge_start', { channel: 'astrovani-private' }, 400, undefined, true);
   await f.gateway(id, 'agora_bridge_start', { callid: 'unrelated-astrovani-call' }, 404, undefined, true);
   await f.gateway(id, 'agora_bridge_start', { timestamp: Math.floor(f.clock() / 1000) - 20 }, 409, undefined, true);
   await f.gateway(id, 'agora_bridge_start', {}, 200, undefined, true);
+  const agentJoin = f.calls.find(call => call.url.endsWith('/join'));
+  assert.deepEqual(agentJoin.body.properties.llm.tools.map(tool => tool.server.url), [
+    origin + '/webhooks/outbound-voice/details', origin + '/webhooks/outbound-voice/outcome',
+  ]);
   await f.gateway(id, 'call_ringing', {}, 409, undefined, true);
   const recordedEvents = f.store.db.get("SELECT count(*) AS n FROM outbound_voice_states WHERE state='agora_bridge_start'").n;
   await f.gateway(id, 'agora_bridge_start', { timestamp: Math.floor(f.clock() / 1000) + 1 }, 200, undefined, true);

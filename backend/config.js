@@ -92,9 +92,10 @@ function loadConfig(env) {
   }
   const canonicalOrigin = origins.find(isPublicHttpsOrigin);
   const whatsapp = whatsappConfig({ ...env, CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN: env.CITYHEALTH_WHATSAPP_PUBLIC_ORIGIN || canonicalOrigin });
-  const outboundVoice = outboundVoiceConfig({ ...env, CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN:
-    env.CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN || canonicalOrigin }, agora, whatsapp);
   const mobile = mobileConfig(env, { host, origins, production, key: whatsapp.key });
+  const outboundVoice = outboundVoiceConfig({ ...env, CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN:
+    env.CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN || canonicalOrigin }, agora, whatsapp,
+    { isolatedDemo: !production && port === 3002 && mobile.mode === 'demo' });
   const reminders = reminderConfig(env);
   const demo = mobile.mode === 'demo';
   const voiceFrom = env.CITYHEALTH_DEV_PSTN_FROM;

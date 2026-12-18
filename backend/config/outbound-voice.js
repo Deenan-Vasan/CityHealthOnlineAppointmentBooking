@@ -6,7 +6,7 @@ const gateway = 'https://sipcm.agora.io/v1/api/pstn';
 const regions = new Set(['AREA_CODE_NA', 'AREA_CODE_EU', 'AREA_CODE_AS']);
 const present = value => typeof value === 'string' && Boolean(value.trim()) && !/^YOUR_/.test(value);
 
-function outboundVoiceConfig(env, agora, whatsapp) {
+function outboundVoiceConfig(env, agora, whatsapp, { isolatedDemo }) {
   const enabled = env.CITYHEALTH_OUTBOUND_VOICE_ENABLED === 'true';
   const dryRun = env.CITYHEALTH_OUTBOUND_VOICE_DRY_RUN !== 'false';
   const emergencyStop = env.CITYHEALTH_OUTBOUND_VOICE_EMERGENCY_STOP === 'true';
@@ -34,6 +34,14 @@ function outboundVoiceConfig(env, agora, whatsapp) {
       relayUrl.search || relayUrl.hash || relayUrl.username || relayUrl.password) throw new Error('Invalid outbound voice callback URL');
   const secret = upper('CONTROL_SECRET');
   const relaySecret = upper('GATEWAY_RELAY_SECRET');
+  const sameOriginDemo = env.CITYHEALTH_DEV_PSTN_SAME_ORIGIN === 'true';
+  const pathSecret = env.CITYHEALTH_DEV_PSTN_GATEWAY_PATH_SECRET;
+  if (sameOriginDemo && (!isolatedDemo || !isPublicHttpsOrigin(publicOrigin) ||
+      !/^[a-f0-9]{64}$/.test(pathSecret || '') || upper('GATEWAY_CALLBACK_URL') !== publicOrigin + '/pstn/' + pathSecret ||
+      !present(secret) || secret.length < 32 || !present(relaySecret) || relaySecret.length < 32 ||
+      new Set([pathSecret, relaySecret, secret]).size !== 3 || (enabled && !env.CITYHEALTH_DEV_PSTN_FROM))) {
+    throw new Error('Shared voice callbacks require isolated demo configuration and distinct credentials');
+  }
   const endpoint = env.AGORA_PSTN_ENDPOINT || gateway;
   if (endpoint !== gateway) throw new Error('Unsupported Agora PSTN gateway origin');
   const authorization = env.AGORA_PSTN_AUTHORIZATION;
@@ -57,7 +65,7 @@ function outboundVoiceConfig(env, agora, whatsapp) {
     /^Basic [a-zA-Z0-9+/=]+$/.test(authorization || '') &&
     /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/.test(sip.host || '') && safeSipPart(sip.username) && safeSipPart(sip.password) &&
     phonePattern.test(sip.callerId || '') && countries.length && present(relaySecret) && relaySecret.length >= 32 && (present(agora.murfVoice) || upper('LANGUAGES')) &&
-    upper('GATEWAY_CALLBACK_URL') && relayUrl.origin !== url.origin &&
+    upper('GATEWAY_CALLBACK_URL') && (relayUrl.origin !== url.origin || sameOriginDemo) &&
     isPublicHttpsOrigin(publicOrigin) && isPublicHttpsOrigin(relayUrl.origin));
   if (enabled && (!whatsapp.key || !present(secret) || secret.length < 32 || (!dryRun && !liveReady))) {
     throw new Error('Incomplete outbound voice configuration');

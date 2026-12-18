@@ -18,6 +18,8 @@ If the AstroVani server settings are available through an authorized export, use
 
 Use provider-authenticated ingress when it is available. For the isolated synthetic demo, the documented unsigned AstroVani gateway pattern can use two dedicated HTTPS vhosts forwarded to the separate local listeners from `scripts/pstn-demo-proxy.js`. Start it from the isolated environment after confirming ports are free. The listeners bind only to loopback and expose neither the dashboard nor private APIs.
 
+The [shared HTTPS edge procedure](pstn-shared-edge/README.md) documents an explicit port-3002-only exception for `cityhealth.agoraaidemo.in`. Use it only after validating request logging, route isolation and TLS on the actual edge. The same-origin option does not replace separate origins for other environments.
+
 | HTTPS role | Loopback upstream | Public routing |
 | --- | --- | --- |
 | Gateway relay | `127.0.0.1:3003` | Permit only `POST /pstn/<CITYHEALTH_DEV_PSTN_GATEWAY_PATH_SECRET>`. Set the full private URL as `CITYHEALTH_OUTBOUND_VOICE_GATEWAY_CALLBACK_URL`. |
