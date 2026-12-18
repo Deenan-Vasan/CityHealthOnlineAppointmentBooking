@@ -40,7 +40,7 @@ test('migration 005 upgrades and backfills a Phase 7 database once', () => {
     for (let opening = 0; opening < 2; opening++) {
       const upgraded = openDatabase(filename);
       try {
-        assert.equal(upgraded.get('PRAGMA user_version').user_version, 10);
+        assert.equal(upgraded.get('PRAGMA user_version').user_version, 11);
         assert.equal(upgraded.get('SELECT count(*) AS n FROM reminder_revisions WHERE booking_id=? AND active=1', 'fixture').n, 1);
         assert.equal(upgraded.get('SELECT follow_up_from FROM appointments WHERE id=?', 'fixture').follow_up_from, null);
         assert.equal(upgraded.all('PRAGMA foreign_key_check').length, 0);
@@ -64,7 +64,7 @@ test('booking produces one durable revision and each default timed reminder once
   ]);
   assert.equal(new Set(jobs.map(job => job.event_key)).size, 3);
   assert.equal(f.eventFor(f.appointment.id, 'confirmation').state, 'queued');
-  assert.equal(f.store.db.get('PRAGMA user_version').user_version, 10);
+  assert.equal(f.store.db.get('PRAGMA user_version').user_version, 11);
 });
 
 test('confirmation calls wait one minute and keep booking acknowledgment separate from attendance', async t => {
@@ -162,6 +162,9 @@ test('migration 010 moves an unsent two-hour reminder without backfilling a conf
   f.store.db.run('ALTER TABLE reminder_jobs DROP COLUMN confirmation_call');
   f.store.db.run('ALTER TABLE outbound_voice_calls DROP COLUMN confirmation_call');
   f.store.db.run('ALTER TABLE outbound_voice_calls DROP COLUMN demo_window_start');
+  for (const column of ['callback_free', 'provider_accepted_at', 'pstn_verified_at', 'pstn_expired_unverified_at']) {
+    f.store.db.run('ALTER TABLE outbound_voice_attempts DROP COLUMN ' + column);
+  }
   f.store.db.run('PRAGMA user_version=9');
   const upgraded = openDatabase(filename);
   try {

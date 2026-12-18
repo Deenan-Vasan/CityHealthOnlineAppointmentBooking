@@ -111,7 +111,7 @@ function loadConfig(env) {
         (whatsapp.enabled && !whatsapp.hold) || env.CITYHEALTH_DEV_WHATSAPP_TRANSACTIONAL_FROM ||
         !['confirmation', 'reminder'].includes(kind) || !Number.isFinite(from) || new Date(from).toISOString() !== voiceFrom ||
         !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 60 || !Number.isSafeInteger(limit) || limit < 1 || limit > 3 ||
-        outboundVoice.secret === outboundVoice.relaySecret) {
+        outboundVoice.secret === outboundVoice.relaySecret || (outboundVoice.callbackFree && (kind !== 'confirmation' || limit !== 1))) {
       throw new Error('Controlled PSTN requires a provisioned isolated port 3002 demo, an exact test recipient, a call type, and a bounded UTC window');
     }
     outboundVoice.demoWindow = { from, until: from + minutes * 60_000, limit, kind, phone };

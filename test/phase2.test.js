@@ -86,7 +86,7 @@ after(async () => {
 test('migrations persist synthetic accounts, constrain data and remain idempotent after reopening', () => {
   const file = path.join(directory, 'migration-test.sqlite');
   const initial = createStore({ filename: file, clock: () => now });
-  assert.equal(initial.db.get('PRAGMA user_version').user_version, 10);
+  assert.equal(initial.db.get('PRAGMA user_version').user_version, 11);
   assert.equal(initial.db.get('PRAGMA foreign_keys').foreign_keys, 1);
   initial.accounts.create(newUser('isolated-patient', 'patient'));
   initial.accounts.create(newUser('isolated-doctor', 'doctor', 'ent'));
@@ -98,7 +98,7 @@ test('migrations persist synthetic accounts, constrain data and remain idempoten
 
   const reopened = createStore({ filename: file, clock: () => now });
   try {
-    assert.equal(reopened.db.get('PRAGMA user_version').user_version, 10);
+    assert.equal(reopened.db.get('PRAGMA user_version').user_version, 11);
     assert.equal(reopened.appointments.find(saved.id).doctorId, 'isolated-doctor');
     assert.match(reopened.accounts.patient('isolated-patient').mrn, /^MRN-[A-F0-9]{20}$/);
     assert.equal(reopened.appointments.available('isolated-doctor', starts, starts + halfHour).length, 0);

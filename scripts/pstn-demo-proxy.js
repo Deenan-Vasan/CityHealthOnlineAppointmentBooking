@@ -63,11 +63,14 @@ if (require.main === module) {
   try {
     const config = require('../backend/config').loadConfig(process.env);
     if (config.production || config.port !== 3002 || config.mobile.mode !== 'demo') throw new Error();
-    const gatewaySecret = process.env.CITYHEALTH_DEV_PSTN_GATEWAY_PATH_SECRET;
-    const gateway = createVoiceProxy({ mode: 'gateway', upstreamPort: config.port, gatewaySecret,
-      relaySecret: config.outboundVoice.relaySecret });
     const toolOrigin = createVoiceProxy({ mode: 'tools', upstreamPort: config.port });
-    for (const [app, port] of [[gateway, 3003], [toolOrigin, 3004]]) {
+    const listeners = [[toolOrigin, 3004]];
+    if (!config.outboundVoice.callbackFree) {
+      const gateway = createVoiceProxy({ mode: 'gateway', upstreamPort: config.port,
+        gatewaySecret: process.env.CITYHEALTH_DEV_PSTN_GATEWAY_PATH_SECRET, relaySecret: config.outboundVoice.relaySecret });
+      listeners.unshift([gateway, 3003]);
+    }
+    for (const [app, port] of listeners) {
       const server = app.listen(port, '127.0.0.1', () => console.info('Isolated voice proxy listening on port ' + port));
       server.on('error', () => { console.error('Isolated voice proxy failed to bind.'); process.exit(1); });
     }

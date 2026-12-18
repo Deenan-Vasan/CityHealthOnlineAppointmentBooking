@@ -3,6 +3,8 @@
 const fetch = require('node-fetch');
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
+const dialTimeoutMs = 45000;
+const callbackFreeCallSeconds = 90;
 const instructions = [
   'You are the automated CityHealth appointment assistant. Introduce yourself and say this is an administrative call.',
   'If this is voicemail, a phone menu, or the wrong recipient, call RecordReminder with the corresponding outcome and end.',
@@ -112,6 +114,24 @@ function createOutboundAgora({ agora, config, rtc, transport = fetch }) {
     catch (error) { if (error.status !== 404) throw error; }
   }
 
+  async function pstnParticipantPresent(attempt, now) {
+    const { channel, pstn_uid: uid, dialed_at: dialedAt } = attempt;
+    if (!/^[a-f0-9]{32}$/i.test(agora.appId) || !/^cityhealth-reminder-[a-f0-9]{32}$/.test(channel) ||
+        !Number.isInteger(uid) || uid < 1 || uid > 0xffffffff || !Number.isSafeInteger(dialedAt)) throw new OutboundProviderError(0);
+    const url = agora.base + '/dev/v1/channel/user/property/' + agora.appId + '/' + uid + '/' + channel;
+    const result = await request(url, basic, 'GET', undefined, 4000);
+    const data = result?.data;
+    if (result?.success !== true || typeof data?.in_channel !== 'boolean' ||
+        (data.uid !== undefined && data.uid !== uid) || (data.appid !== undefined && data.appid !== agora.appId) ||
+        (data.channel !== undefined && data.channel !== channel) || (data.channelName !== undefined && data.channelName !== channel)) {
+      throw new OutboundProviderError(0);
+    }
+    if (!data.in_channel) return false;
+    if (data.uid !== uid || ![1, 2].includes(data.role) || !Number.isSafeInteger(data.join) ||
+        data.join < Math.floor(dialedAt / 1000) || data.join > Math.floor(now / 1000) + 5) throw new OutboundProviderError(0);
+    return true;
+  }
+
   function dial(attempt, to, expiresAt) {
     const sip = config.sip;
     const srtp = sip.srtp ?? (sip.transport === 'tls' ? 'true' : undefined);
@@ -119,7 +139,8 @@ function createOutboundAgora({ agora, config, rtc, transport = fetch }) {
       ';password=' + sip.password + (srtp ? ';srtp=' + srtp : '');
     return pstn({ action: 'outbound', token: rtc.sign(room(attempt, expiresAt), 'patient'),
       channel: attempt.channel, uid: String(attempt.pstn_uid), from: sip.callerId, to, sip: route,
-      region: sip.region, prompt: 'false', audio_scenario: '10', timeout: '120', webhook_url: config.relay }, 45000);
+      region: sip.region, prompt: 'false', audio_scenario: '10',
+      ...(attempt.callback_free ? { timeout: String(callbackFreeCallSeconds) } : { timeout: '120', webhook_url: config.relay }) }, dialTimeoutMs);
   }
 
   async function end(id) {
@@ -127,7 +148,7 @@ function createOutboundAgora({ agora, config, rtc, transport = fetch }) {
     catch (error) { if (error.status === 404) return true; throw error; }
   }
 
-  return { startAgent, queryAgent, findAgents, stopAgent, dial, end };
+  return { startAgent, queryAgent, findAgents, stopAgent, pstnParticipantPresent, dial, end };
 }
 
-module.exports = { createOutboundAgora, OutboundProviderError, identifier };
+module.exports = { createOutboundAgora, OutboundProviderError, identifier, dialTimeoutMs, callbackFreeCallSeconds };

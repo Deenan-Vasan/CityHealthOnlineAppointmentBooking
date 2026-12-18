@@ -45,6 +45,8 @@ async function voiceFixture(t, opts = {}) {
       assert.equal(init.signal.aborted, false);
       if (url === 'https://sipcm.agora.io/v1/api/pstn') {
         if (body.action === 'endcall') {
+          const override = opts.end?.(body.callid);
+          if (override) return override;
           sessions.delete(body.callid);
           return Response.json({ success: true });
         }
@@ -54,6 +56,7 @@ async function voiceFixture(t, opts = {}) {
         return Response.json({ success: true, callid: id });
       }
       const path = new URL(url).pathname;
+      if (path.startsWith('/dev/v1/channel/user/property/')) return opts.participant(path, init);
       if (path.endsWith('/join')) {
         const id = 'synthetic-agent-' + ++joined;
         agents.set(id, { channel: body.properties.channel, id, status: 'RUNNING' });

@@ -28,13 +28,19 @@ function outboundVoiceConfig(env, agora, whatsapp, { isolatedDemo }) {
   if (windowStart >= windowEnd) throw new Error('Invalid outbound voice calling window');
   const publicOrigin = upper('PUBLIC_ORIGIN') || 'https://cityhealth.example';
   const url = new URL(publicOrigin);
-  const relay = upper('GATEWAY_CALLBACK_URL') || publicOrigin + '/webhooks/outbound-voice/gateway';
-  const relayUrl = new URL(relay);
-  if (url.origin !== publicOrigin || url.protocol !== 'https:' || relayUrl.protocol !== 'https:' ||
-      relayUrl.search || relayUrl.hash || relayUrl.username || relayUrl.password) throw new Error('Invalid outbound voice callback URL');
+  const callbackFree = env.CITYHEALTH_DEV_PSTN_CALLBACK_FREE === 'true';
+  const relay = callbackFree ? null : upper('GATEWAY_CALLBACK_URL') || publicOrigin + '/webhooks/outbound-voice/gateway';
+  const relayUrl = relay && new URL(relay);
+  if (url.origin !== publicOrigin || url.protocol !== 'https:' || (relayUrl && (relayUrl.protocol !== 'https:' ||
+      relayUrl.search || relayUrl.hash || relayUrl.username || relayUrl.password))) throw new Error('Invalid outbound voice callback URL');
   const secret = upper('CONTROL_SECRET');
   const relaySecret = upper('GATEWAY_RELAY_SECRET');
   const sameOriginDemo = env.CITYHEALTH_DEV_PSTN_SAME_ORIGIN === 'true';
+  if (callbackFree && (!isolatedDemo || sameOriginDemo || !upper('PUBLIC_ORIGIN') || !isPublicHttpsOrigin(publicOrigin) ||
+      !present(secret) || secret.length < 32 || (enabled && (!env.CITYHEALTH_DEV_PSTN_FROM ||
+        upper('LIVE_AUTHORIZED') !== 'true')))) {
+    throw new Error('Callback-free PSTN requires an explicitly authorized isolated synthetic demo');
+  }
   const pathSecret = env.CITYHEALTH_DEV_PSTN_GATEWAY_PATH_SECRET;
   if (sameOriginDemo && (!isolatedDemo || !isPublicHttpsOrigin(publicOrigin) ||
       !/^[a-f0-9]{64}$/.test(pathSecret || '') || upper('GATEWAY_CALLBACK_URL') !== publicOrigin + '/pstn/' + pathSecret ||
@@ -59,18 +65,19 @@ function outboundVoiceConfig(env, agora, whatsapp, { isolatedDemo }) {
   }
   if (!regions.has(sip.region) || !['tls','tcp','udp'].includes(sip.transport) || ![undefined,'','true','false'].includes(sip.srtp) ||
       !Number.isInteger(sip.port) || sip.port < 1 || sip.port > 65535) throw new Error('Invalid SIP transport');
+  if (callbackFree && sip.region !== 'AREA_CODE_AS') throw new Error('Callback-free PSTN requires AREA_CODE_AS');
   const safeSipPart = value => present(value) && !/[;\s\x00-\x1f\x7f]/.test(value) && value.length <= 128;
   const provisioned = upper('LIVE_AUTHORIZED') === 'true';
   const liveReady = Boolean(provisioned && agora.rtcEnabled && [authId, authSecret, agora.openAiKey, agora.murfKey].every(present) &&
     /^Basic [a-zA-Z0-9+/=]+$/.test(authorization || '') &&
     /^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/.test(sip.host || '') && safeSipPart(sip.username) && safeSipPart(sip.password) &&
-    phonePattern.test(sip.callerId || '') && countries.length && present(relaySecret) && relaySecret.length >= 32 && (present(agora.murfVoice) || upper('LANGUAGES')) &&
-    upper('GATEWAY_CALLBACK_URL') && (relayUrl.origin !== url.origin || sameOriginDemo) &&
-    isPublicHttpsOrigin(publicOrigin) && isPublicHttpsOrigin(relayUrl.origin));
+    phonePattern.test(sip.callerId || '') && countries.length && (present(agora.murfVoice) || upper('LANGUAGES')) &&
+    isPublicHttpsOrigin(publicOrigin) && (callbackFree || (present(relaySecret) && relaySecret.length >= 32 &&
+      upper('GATEWAY_CALLBACK_URL') && (relayUrl.origin !== url.origin || sameOriginDemo) && isPublicHttpsOrigin(relayUrl.origin))));
   if (enabled && (!whatsapp.key || !present(secret) || secret.length < 32 || (!dryRun && !liveReady))) {
     throw new Error('Incomplete outbound voice configuration');
   }
-  return { enabled, dryRun, emergencyStop, liveReady, publicOrigin, relay, secret, relaySecret, endpoint, authorization, sip,
+  return { enabled, dryRun, emergencyStop, liveReady, callbackFree, publicOrigin, relay, secret, relaySecret, endpoint, authorization, sip,
     authId, authSecret, testNumbers, countries, languages, timeZone, windowStart, windowEnd,
     maxAttempts: number('MAX_ATTEMPTS', 2, 1, 3), concurrency: number('CONCURRENCY', 1, 1, 10),
     cps: number('CPS', 1, 1, 5), daily: number('PATIENT_ATTEMPTS_PER_DAY', 2, 1, 4),

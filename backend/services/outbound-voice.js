@@ -2,7 +2,7 @@
 
 const { createHmac, createHash, timingSafeEqual } = require('node:crypto');
 const { HttpError } = require('../middleware/security');
-const { createOutboundAgora, identifier } = require('./outbound-agora');
+const { createOutboundAgora, identifier, dialTimeoutMs, callbackFreeCallSeconds } = require('./outbound-agora');
 const { outboundRepository, active, activeSql } = require('../db/outbound-voice');
 const { callingWindow } = require('./reminder-time');
 const { lifecycle: orgEvents, validDemoEvent } = require('./pstn-events');
@@ -12,6 +12,8 @@ const callStages = Object.values(orgEvents);
 const outcomes = new Set(['confirmed','requested_reschedule','requested_cancellation','wrong_recipient','voicemail','opted_out','rejected']);
 const requiresIdentity = new Set(['confirmed','requested_reschedule','requested_cancellation']);
 const hour = 3600000;
+const participantWaitMs = 15000;
+const unknownLegQuarantineMs = dialTimeoutMs + callbackFreeCallSeconds * 1000 + 30000;
 const validKey = value => typeof value === 'string' && /^[a-zA-Z0-9:_-]{1,100}$/.test(value);
 const bearer = (header, expected) => {
   if (typeof header !== 'string' || !header.startsWith('Bearer ') || typeof expected !== 'string') return false;
@@ -202,11 +204,15 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
       const item = attempt && repo.find(attempt.call_id);
       if (!item || !attempt.dialed_at || !attempt.provider_id || attempt.closed_at || attempt.lease_until <= clock() ||
           !['agent_active', 'stopping'].includes(item.status)) throw new HttpError(409, 'Reminder call has ended.');
+      if (attempt.callback_free && (!config.callbackFree || attempt.pstn_verified_at === null)) {
+        throw new HttpError(409, 'PSTN participation is not verified.');
+      }
       const previous = db.get('SELECT action FROM outbound_voice_tools WHERE attempt_id=? AND request_id=?', attempt.id, body.requestId);
       if (record && previous) {
         if (body.outcome !== previous.action) throw new HttpError(409, 'Tool request already used.');
         return { recorded: previous.action };
       }
+      if (attempt.callback_free) callContext(item);
       const optOut = record && body.outcome === 'opted_out';
       const { appointment } = optOut ? { appointment: null } : callContext(item);
       const demoVerified = item.demo_window_start !== null && item.status === 'agent_active' && !item.stopped_at;
@@ -234,7 +240,7 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
       const preferences = optOut ? repo.preference(item.patient_id) : null;
       if (optOut && preferences?.destination_hash === item.destination_hash &&
           preferences.destination_verified_at === item.destination_verified_at) {
-        repo.setConsent(item.patient_id, null, config.policy, item.language, false);
+        repo.setConsent(item.patient_id, null, config.policy, item.language, false, attempt.callback_free ? item.id : null);
       }
       // Keep a brief window for a spoken goodbye before the worker requests hangup.
       db.run('UPDATE outbound_voice_calls SET stopped_at=coalesce(stopped_at,?) WHERE id=?', clock() + 4000, item.id);
@@ -254,6 +260,7 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
   }
 
   function gatewayEvent(header, body, strict = false) {
+    if (config.callbackFree) throw new HttpError(404, 'Not found.');
     if (!config.relaySecret || !bearer(header, config.relaySecret)) throw new HttpError(403, 'Invalid gateway relay authorization.');
     if (strict && !config.demoRecipients) throw new HttpError(404, 'Not found.');
     if (strict && !validDemoEvent(body)) throw new HttpError(400, 'Invalid lifecycle event.');
@@ -266,7 +273,7 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
       const attempt = (typeof body.channel === 'string' && repo.byChannel(body.channel)) ||
         (typeof body.callid === 'string' && identifier.test(body.callid) && repo.byProvider(body.callid));
       const item = attempt && repo.find(attempt.call_id);
-      if (!item || !attempt.dialed_at || (strict && item.demo_window_start === null) ||
+      if (!item || attempt.callback_free || !attempt.dialed_at || (strict && item.demo_window_start === null) ||
           (body.channel && body.channel !== attempt.channel) || (body.uid && String(body.uid) !== String(attempt.pstn_uid)) ||
           typeof body.to !== 'string' || !contacts.matchesDestination(body.to, item.destination_hash) ||
           body.from !== config.sip.callerId || (attempt.provider_id && body.callid && attempt.provider_id !== body.callid)) return reject(404);
@@ -390,7 +397,9 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
         db.run('UPDATE outbound_voice_attempts SET next_poll_at=? WHERE id=?', now + 1000, attempt.id);
         return false;
       }
-      db.run('UPDATE outbound_voice_attempts SET dialed_at=?,next_poll_at=? WHERE id=?', now, now + 3000, attempt.id);
+      const claimed = db.run(`UPDATE outbound_voice_attempts SET dialed_at=?,next_poll_at=?
+        WHERE id=? AND dialed_at IS NULL AND closed_at IS NULL`, now, now + 3000, attempt.id);
+      if (!claimed.changes) return false;
       repo.progress(item, 'initiated');
       return true;
     });
@@ -402,15 +411,24 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
         const call = repo.find(item.id);
         if (response?.success === true && typeof response.callid === 'string' && identifier.test(response.callid)) {
           if (latest.provider_id && latest.provider_id !== response.callid) throw new Error('Conflicting provider identity');
-          db.run('UPDATE outbound_voice_attempts SET provider_id=? WHERE id=?', response.callid, attempt.id);
-          if (!call.stopped_at) repo.progress(call, 'answered');
-          logger.info?.('CityHealth PSTN call connected', { callId: call.id, attempt: attempt.number, providerCallId: response.callid });
-        } else if (response?.success === false && !latest.provider_id) {
+          if (latest.callback_free) {
+            db.run('UPDATE outbound_voice_attempts SET provider_id=?,provider_accepted_at=?,next_poll_at=0 WHERE id=?',
+              response.callid, clock(), attempt.id);
+            logger.info?.('CityHealth PSTN submission accepted', { callId: call.id, attempt: attempt.number });
+          } else {
+            db.run('UPDATE outbound_voice_attempts SET provider_id=? WHERE id=?', response.callid, attempt.id);
+            if (!call.stopped_at) repo.progress(call, 'answered');
+            logger.info?.('CityHealth PSTN call connected', { callId: call.id, attempt: attempt.number, providerCallId: response.callid });
+          }
+        } else if (response?.success === false && !latest.provider_id &&
+            (!latest.callback_free || (typeof response.reason === 'string' && response.reason.trim() && !response.callid))) {
           db.run('UPDATE outbound_voice_attempts SET pstn_ended=1 WHERE id=?', attempt.id);
           const outcome = response.reason === 'Busy' ? 'busy' : 'provider_failure';
           terminal(call, latest, outcome === 'busy' ? 'busy' : 'failed', outcome);
         } else throw new Error('Unrecognized PSTN response');
       });
+      const accepted = repo.attempt(attempt.id);
+      if (accepted.callback_free && accepted.provider_id) await verifyParticipant(accepted);
     } catch (error) {
       logger.warn('CityHealth PSTN request failed', { callId: item.id, attempt: attempt.number,
         httpStatus: Number.isInteger(error.status) && error.status > 0 ? error.status : null });
@@ -427,14 +445,53 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
     }
   }
 
+  function participantCandidate(attempt, item) {
+    if (!config.callbackFree || !attempt.provider_id || attempt.provider_accepted_at === null || attempt.closed_at ||
+        (attempt.pstn_verified_at === null && clock() >= attempt.provider_accepted_at + participantWaitMs) ||
+        attempt.lease_until <= clock() || !['initiated', 'agent_active'].includes(item.status) ||
+        item.demo_window_start === null || !item.confirmation_call) throw new HttpError(409, 'Call authorization expired.');
+    return callContext(item);
+  }
+
+  async function verifyParticipant(attempt) {
+    try {
+      participantCandidate(attempt, repo.find(attempt.call_id));
+      const present = await provider.pstnParticipantPresent(attempt, clock());
+      db.transaction(() => {
+        const latest = repo.attempt(attempt.id);
+        const item = repo.find(attempt.call_id);
+        participantCandidate(latest, item);
+        if (!present && latest.pstn_verified_at !== null) {
+          throw new HttpError(409, 'PSTN participant is absent.');
+        }
+        if (present && latest.pstn_verified_at === null) {
+          db.run('UPDATE outbound_voice_attempts SET pstn_verified_at=? WHERE id=?', clock(), latest.id);
+          repo.progress(item, 'agent_active');
+        }
+        db.run('UPDATE outbound_voice_attempts SET next_poll_at=? WHERE id=?', clock() + (present ? 5000 : 2000), latest.id);
+      });
+    } catch (error) {
+      logger.warn('CityHealth RTC participation could not be verified', { callId: attempt.call_id,
+        httpStatus: Number.isInteger(error.status) && !(error instanceof HttpError) && error.status > 0 ? error.status : null });
+      db.transaction(() => {
+        const item = repo.find(attempt.call_id);
+        if (!active.includes(item.status)) return;
+        repo.change(item.id, 'stopping', item.outcome || 'unknown');
+        repo.stop(item.id);
+      });
+      await cleanup(repo.attempt(attempt.id));
+    }
+  }
+
   async function cleanup(attempt) {
     const now = clock();
     let ended = Boolean(attempt.pstn_ended || !attempt.dialed_at);
     let stopped = Boolean(attempt.agent_stopped);
     if (!ended && attempt.provider_id) {
-      try { ended = await provider.end(attempt.provider_id); } catch { logger.warn('CityHealth reminder gateway cleanup will be retried.'); }
+      try { ended = await provider.end(attempt.provider_id); } catch { /* Keep the attempt open for cleanup. */ }
+      if (!ended) logger.warn('CityHealth reminder gateway cleanup will be retried.');
     }
-    if (!ended && now >= attempt.lease_until + 30000) ended = true;
+    if (!ended && !attempt.callback_free && now >= attempt.lease_until + 30000) ended = true;
     try {
       if (!stopped && attempt.agent_id) {
         const state = await provider.queryAgent(attempt.agent_id);
@@ -448,15 +505,19 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
     } catch { logger.warn('CityHealth reminder agent cleanup will be retried.'); }
     const latest = repo.attempt(attempt.id);
     if (!ended && latest.pstn_ended) ended = true;
-    db.run(`UPDATE outbound_voice_attempts SET pstn_ended=?,agent_stopped=?,next_poll_at=?,closed_at=? WHERE id=?`,
-      Number(ended), Number(stopped), now + 5000, ended && stopped ? now : null, attempt.id);
-    if (ended && stopped) {
+    const expiredUnverified = !ended && stopped && attempt.callback_free && !attempt.provider_id &&
+      now >= attempt.dialed_at + unknownLegQuarantineMs;
+    const closed = stopped && (ended || expiredUnverified);
+    db.run(`UPDATE outbound_voice_attempts SET pstn_ended=?,agent_stopped=?,next_poll_at=?,closed_at=?,pstn_expired_unverified_at=? WHERE id=?`,
+      Number(ended), Number(stopped), now + 5000, closed ? now : null, expiredUnverified ? now : null, attempt.id);
+    if (closed) {
       const item = repo.find(attempt.call_id);
       if (item.status === 'stopping') {
         const state = item.outcome === 'unknown' ? 'unknown' : item.outcome ? 'completed' : 'cancelled';
         repo.change(item.id, state, item.outcome || 'unknown');
       }
-      logger.info?.('CityHealth outbound resources closed', { callId: item.id, attempt: attempt.number });
+      logger.info?.(expiredUnverified ? 'CityHealth unknown PSTN leg quarantine expired without termination evidence' :
+        'CityHealth outbound resources closed', { callId: item.id, attempt: attempt.number });
     }
   }
 
@@ -477,6 +538,10 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
       repo.change(item.id, 'unknown', 'unknown');
       await cleanup(attempt);
     } else if (attempt.agent_id && attempt.dialed_at && allowed) {
+      if (attempt.callback_free) {
+        await verifyParticipant(attempt);
+        if (!['initiated', 'agent_active'].includes(repo.find(item.id).status)) return;
+      }
       try {
         const status = await provider.queryAgent(attempt.agent_id);
         if (['STOPPED','FAILED'].includes(status)) {
@@ -484,7 +549,9 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
           await cleanup({ ...repo.attempt(attempt.id), agent_stopped: 1 });
         }
       } catch { logger.warn('CityHealth reminder agent status is unavailable.'); }
-      db.run('UPDATE outbound_voice_attempts SET next_poll_at=? WHERE id=? AND closed_at IS NULL', clock() + 5000, attempt.id);
+      if (!attempt.callback_free) {
+        db.run('UPDATE outbound_voice_attempts SET next_poll_at=? WHERE id=? AND closed_at IS NULL', clock() + 5000, attempt.id);
+      }
     }
   }
 

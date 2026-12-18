@@ -36,7 +36,7 @@ function outboundRepository(db, clock, avatarUid) {
     db.run('UPDATE outbound_voice_attempts SET next_poll_at=0 WHERE call_id=? AND closed_at IS NULL', id);
   }
 
-  function setConsent(patient, target, policy, language, on) {
+  function setConsent(patient, target, policy, language, on, endingCall = null) {
     const current = preference(patient);
     if (on && current?.enabled === 1 && current.destination_hash === target.hash &&
         current.destination_verified_at === target.verifiedAt && current.consent_version === policy && current.language === language) return;
@@ -48,6 +48,7 @@ function outboundRepository(db, clock, avatarUid) {
     patient, on ? target.hash : null, on ? target.verifiedAt : null, Number(on), policy, language, now);
     const calls = db.all(`SELECT id,status FROM outbound_voice_calls WHERE patient_id=? AND status IN ('queued',${activeSql})`, patient);
     for (const call of calls) {
+      if (call.id === endingCall) continue;
       stop(call.id);
       if (call.status === 'queued') change(call.id, 'cancelled', on ? null : 'opted_out');
     }
@@ -96,9 +97,9 @@ function outboundRepository(db, clock, avatarUid) {
           WHERE c.destination_hash=? AND a.closed_at IS NULL`, item.destination_hash)) return null;
     const clocked = db.get('SELECT count(*) AS n FROM outbound_voice_attempts WHERE call_id=?', item.id).n;
     const ids = allocateIdentities(avatarUid, 0x7fffffff);
-    const inserted = db.run(`INSERT INTO outbound_voice_attempts(call_id,number,channel,pstn_uid,agent_uid,created_at,next_poll_at,lease_until)
-      VALUES(?,?,?,?,?,?,?,?)`, item.id, clocked + 1, 'cityhealth-reminder-' + randomBytes(16).toString('hex'), ids.participantUid,
-    ids.agentUid, now, now, now + 180000);
+    const inserted = db.run(`INSERT INTO outbound_voice_attempts(call_id,number,channel,pstn_uid,agent_uid,created_at,next_poll_at,lease_until,callback_free)
+      VALUES(?,?,?,?,?,?,?,?,?)`, item.id, clocked + 1, 'cityhealth-reminder-' + randomBytes(16).toString('hex'), ids.participantUid,
+    ids.agentUid, now, now, now + 180000, Number(Boolean(limits.callbackFree)));
     db.run('UPDATE outbound_voice_calls SET verified_at=NULL WHERE id=?', item.id);
     change(item.id, 'starting');
     return attempt(Number(inserted.lastInsertRowid));
