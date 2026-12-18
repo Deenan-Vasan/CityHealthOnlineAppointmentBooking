@@ -235,7 +235,14 @@ test('bounded isolated PSTN acceptance checks consent, bridge identity and share
   assert.equal(f.calls.filter(call => call.body?.action === 'outbound').length, 1);
   await f.gateway(id, 'agora_bridge_start', { uid: '' });
   await f.tool(id, 'details', {}, 409);
-  await f.gateway(id, 'agora_bridge_start');
+  await f.gateway(id, 'agora_bridge_start', { channel: 'astrovani-private' }, 400, undefined, true);
+  await f.gateway(id, 'agora_bridge_start', { callid: 'unrelated-astrovani-call' }, 404, undefined, true);
+  await f.gateway(id, 'agora_bridge_start', { timestamp: Math.floor(f.clock() / 1000) - 20 }, 409, undefined, true);
+  await f.gateway(id, 'agora_bridge_start', {}, 200, undefined, true);
+  await f.gateway(id, 'call_ringing', {}, 409, undefined, true);
+  const recordedEvents = f.store.db.get("SELECT count(*) AS n FROM outbound_voice_states WHERE state='agora_bridge_start'").n;
+  await f.gateway(id, 'agora_bridge_start', { timestamp: Math.floor(f.clock() / 1000) + 1 }, 200, undefined, true);
+  assert.equal(f.store.db.get("SELECT count(*) AS n FROM outbound_voice_states WHERE state='agora_bridge_start'").n, recordedEvents);
   assert.equal((await f.tool(id, 'details')).verified, true);
   await f.tool(id, 'outcome', { outcome: 'confirmed' });
   await f.gateway(id, 'call_hangup', { hangup_cause: 'NORMAL_CLEARING' });

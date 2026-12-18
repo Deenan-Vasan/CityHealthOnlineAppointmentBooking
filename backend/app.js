@@ -112,7 +112,7 @@ function createApp({ config, mobileAdapter, transport, sttAdapter, clinicalTrans
   outboundHooks.use(rateLimit(180, 60000), express.json({ limit: '12kb', inflate: false }));
   outboundHooks.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   outboundHooks.post('/gateway', (req, res) => {
-    outbound.gatewayEvent(req.get('authorization'), req.body);
+    outbound.gatewayEvent(req.get('authorization'), req.body, req.get('x-cityhealth-demo-relay') === '1');
     res.status(200).end();
   });
   for (const action of ['details', 'outcome']) {

@@ -94,11 +94,11 @@ async function voiceFixture(t, opts = {}) {
     await voice.tick();
     return pending.id;
   }
-  const gateway = (id, state, props = {}, expected = 200, header = 'Bearer ' + relay) => {
+  const gateway = (id, state, props = {}, expected = 200, header = 'Bearer ' + relay, strict = false) => {
     const a = attempt(id);
     return post('/gateway', { event: state, appid: f.config.agora.appId, timestamp: Math.floor(f.clock() / 1000),
       direction: 'outbound', channel: a.channel, uid: String(a.pstn_uid), callid: a.provider_id || '',
-      from: caller, to: opts.recipient || phone, ...props }, expected, header);
+      from: caller, to: opts.recipient || phone, ...props }, expected, header, strict);
   };
   function tool(id, action, props = {}, expected = 200, header = null) {
     const a = attempt(id);
@@ -107,9 +107,9 @@ async function voiceFixture(t, opts = {}) {
     const auth = tools.find(entry => entry.server.url.endsWith('/' + action)).server.headers.Authorization;
     return post('/' + action, { channel: a.channel, requestId: 'synthetic-tool', ...props }, expected, header || auth);
   }
-  async function post(path, body, expected, auth) {
+  async function post(path, body, expected, auth, strict = false) {
     const response = await fetch(f.origin + '/webhooks/outbound-voice' + path, { method: 'POST',
-      headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      headers: { Authorization: auth, 'Content-Type': 'application/json', ...(strict && { 'X-CityHealth-Demo-Relay': '1' }) }, body: JSON.stringify(body) });
     assert.equal(response.status, expected);
     return path === '/gateway' ? null : response.json();
   }

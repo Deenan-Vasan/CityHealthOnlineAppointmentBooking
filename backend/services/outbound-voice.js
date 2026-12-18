@@ -5,9 +5,10 @@ const { HttpError } = require('../middleware/security');
 const { createOutboundAgora, identifier } = require('./outbound-agora');
 const { outboundRepository, active, activeSql } = require('../db/outbound-voice');
 const { callingWindow } = require('./reminder-time');
+const { lifecycle: orgEvents, validDemoEvent } = require('./pstn-events');
 
-const orgEvents = { call_initiated: 'initiated', call_ringing: 'ringing', call_answered: 'answered',
-  agora_bridge_start: 'agent_active', agora_bridge_end: 'stopping', call_hangup: 'completed' };
+const callbackStages = Object.keys(orgEvents);
+const callStages = Object.values(orgEvents);
 const outcomes = new Set(['confirmed','requested_reschedule','requested_cancellation','wrong_recipient','voicemail','opted_out','rejected']);
 const requiresIdentity = new Set(['confirmed','requested_reschedule','requested_cancellation']);
 const hour = 3600000;
@@ -252,22 +253,41 @@ function createOutboundVoice({ db, appointments, contacts, registeredDestination
     return { status: 'failed', outcome: 'provider_failure' };
   }
 
-  function gatewayEvent(header, body) {
+  function gatewayEvent(header, body, strict = false) {
     if (!config.relaySecret || !bearer(header, config.relaySecret)) throw new HttpError(403, 'Invalid gateway relay authorization.');
+    if (strict && !config.demoRecipients) throw new HttpError(404, 'Not found.');
+    if (strict && !validDemoEvent(body)) throw new HttpError(400, 'Invalid lifecycle event.');
+    function reject(status) {
+      if (strict) throw new HttpError(status, 'Lifecycle event rejected.');
+    }
     if (!body || !Object.hasOwn(orgEvents, body.event) || body.direction !== 'outbound' || body.appid !== agora.appId ||
-        !Number.isSafeInteger(body.timestamp) || Math.abs(body.timestamp * 1000 - clock()) > 6 * hour) return;
+        !Number.isSafeInteger(body.timestamp) || Math.abs(body.timestamp * 1000 - clock()) > 6 * hour) return reject(400);
     db.transaction(() => {
       const attempt = (typeof body.channel === 'string' && repo.byChannel(body.channel)) ||
         (typeof body.callid === 'string' && identifier.test(body.callid) && repo.byProvider(body.callid));
       const item = attempt && repo.find(attempt.call_id);
-      if (!item || (attempt.closed_at && !['unknown','cancelled'].includes(item.status)) || !attempt.dialed_at ||
+      if (!item || !attempt.dialed_at || (strict && item.demo_window_start === null) ||
           (body.channel && body.channel !== attempt.channel) || (body.uid && String(body.uid) !== String(attempt.pstn_uid)) ||
           typeof body.to !== 'string' || !contacts.matchesDestination(body.to, item.destination_hash) ||
-          body.from !== config.sip.callerId || (attempt.provider_id && body.callid && attempt.provider_id !== body.callid)) return;
+          body.from !== config.sip.callerId || (attempt.provider_id && body.callid && attempt.provider_id !== body.callid)) return reject(404);
       if (item.demo_window_start !== null && body.event === 'agora_bridge_start' &&
-          (!body.callid || body.channel !== attempt.channel || String(body.uid) !== String(attempt.pstn_uid))) return;
-      if (body.callid && (!identifier.test(body.callid) || (repo.byProvider(body.callid)?.id ?? attempt.id) !== attempt.id)) return;
-      const key = createHash('sha256').update(JSON.stringify([attempt.id, body.event, body.timestamp, body.callid || ''])).digest('hex');
+          (!body.callid || body.channel !== attempt.channel || String(body.uid) !== String(attempt.pstn_uid))) return reject(404);
+      if (body.callid && (!identifier.test(body.callid) || (repo.byProvider(body.callid)?.id ?? attempt.id) !== attempt.id)) return reject(404);
+      const demo = item.demo_window_start !== null && strict;
+      if (demo && body.callid && !attempt.provider_id &&
+          (body.channel !== attempt.channel || String(body.uid) !== String(attempt.pstn_uid))) return reject(404);
+      const eventIdentity = demo ? [attempt.id, body.event] : [attempt.id, body.event, body.timestamp, body.callid || ''];
+      const key = createHash('sha256').update(JSON.stringify(eventIdentity)).digest('hex');
+      if (demo) {
+        if (db.get('SELECT 1 FROM outbound_voice_states WHERE event_key=?', key)) return;
+        if (body.timestamp < Math.floor(attempt.dialed_at / 1000) || body.timestamp * 1000 > clock() + 30_000) return reject(409);
+        const stage = callbackStages.indexOf(body.event);
+        const current = callStages.indexOf(item.status);
+        const recovering = ['unknown', 'cancelled'].includes(item.status) && Boolean(body.callid);
+        if ((!active.includes(item.status) && !recovering) ||
+            (current > stage && !(body.event === 'call_answered' && !attempt.provider_id))) return reject(409);
+      }
+      if (attempt.closed_at && !['unknown','cancelled'].includes(item.status)) return reject(409);
       const inserted = db.run(`INSERT INTO outbound_voice_states(call_id,attempt_id,state,occurred_at,event_key)
         VALUES(?,?,?,?,?) ON CONFLICT(event_key) DO NOTHING`, item.id, attempt.id, body.event, body.timestamp * 1000, key);
       if (!inserted.changes) return;

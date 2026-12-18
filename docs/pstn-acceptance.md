@@ -8,6 +8,25 @@ Keep the isolated scheduler and outbound voice disabled until the operator appro
 - Verify outbound termination, caller ID authorization, allowed destinations and carrier authentication in the Vobiz SIP console. Supply `VOBIZ_SIP_HOST`, `VOBIZ_SIP_PORT`, `VOBIZ_SIP_TRANSPORT`, `VOBIZ_SIP_USERNAME`, `VOBIZ_SIP_PASSWORD` and `VOBIZ_SIP_CALLER_ID`. Set `CITYHEALTH_OUTBOUND_VOICE_COUNTRY_PREFIXES` and set `CITYHEALTH_OUTBOUND_VOICE_TEST_NUMBERS` to the same single E.164 number as `CITYHEALTH_DEV_NOTIFICATION_RECIPIENTS`. [Vobiz SIP documentation](https://www.vobiz.ai/docs/trunks)
 - Provision separate HTTPS origins for the public Engine tool endpoints and trusted gateway relay. Set `CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN` and `CITYHEALTH_OUTBOUND_VOICE_GATEWAY_CALLBACK_URL`. Set distinct private `CITYHEALTH_OUTBOUND_VOICE_CONTROL_SECRET` and `CITYHEALTH_OUTBOUND_VOICE_GATEWAY_RELAY_SECRET`. The gateway relay must verify provider ingress before attaching its bearer credential. The existing WhatsApp-only ngrok proxy does not serve these voice endpoints. [Agora custom tools](https://docs.agora.io/en/ai/build/tools/custom-tools) · [Gateway webhooks](https://github.com/AgoraIO-Solutions/pstn-doc#webhook-events)
 
+## Reuse the AstroVani gateway and SIP trunk
+
+From the directory containing the isolated port 3002 `.env`, run `node /absolute/path/to/CityHealth-AI-v2/scripts/configure-demo-pstn.js`. It sets the Asia gateway endpoint, the exact existing test handset and the India country allowlist. It generates three distinct private CityHealth secrets if absent. The command leaves live switches off.
+
+If the AstroVani server settings are available through an authorized export, use an owner-only local file containing only `AGORA_APP_ID`, `AGORA_PSTN_AUTH`, `AGORA_PSTN_SIP`, `VOBIZ_FROM_NUMBER`, and any explicit `AGORA_PSTN_REGION` or `AGORA_PSTN_ENDPOINT` overrides. Pass that file as the script's sole argument. The script compares App IDs before import and writes only the scoped gateway and parsed SIP settings. Keep the export and all URL secrets out of chat, shell arguments, history, logs and Git. The script argument is the file path. Confirm the caller ID and India termination authorization against the working configuration before approving a call. [AstroVani reference recipe](https://recipes.agora.io/recipes/astrovani)
+
+### Synthetic demo secret-URL fallback
+
+Use provider-authenticated ingress when it is available. For the isolated synthetic demo, the documented unsigned AstroVani gateway pattern can use two dedicated HTTPS vhosts forwarded to the separate local listeners from `scripts/pstn-demo-proxy.js`. Start it from the isolated environment after confirming ports are free. The listeners bind only to loopback and expose neither the dashboard nor private APIs.
+
+| HTTPS role | Loopback upstream | Public routing |
+| --- | --- | --- |
+| Gateway relay | `127.0.0.1:3003` | Permit only `POST /pstn/<CITYHEALTH_DEV_PSTN_GATEWAY_PATH_SECRET>`. Set the full private URL as `CITYHEALTH_OUTBOUND_VOICE_GATEWAY_CALLBACK_URL`. |
+| Engine tools | `127.0.0.1:3004` | Permit only `POST /webhooks/outbound-voice/details` and `POST /webhooks/outbound-voice/outcome`. Set the origin as `CITYHEALTH_OUTBOUND_VOICE_PUBLIC_ORIGIN`. |
+
+Use HTTPS with a trusted certificate and no redirects or caching. The gateway prefix and path must be forwarded unchanged. For the dedicated gateway vhost, turn off access logs and discard URI-bearing error logs (for example, nginx `access_log off;` and `error_log /dev/null crit;` in its server block). Disable request inspection and tracing at every edge hop, including any tunnel or CDN, so the gateway URL and Engine Authorization header cannot be recorded. Return 404 for other paths and keep the existing WhatsApp proxy separate.
+
+The secret URL provides bearer authentication. It does not cryptographically prove that a request came from Agora. The relay validates the path secret in constant time, strips inbound authorization, and sends only the internal bearer to CityHealth. CityHealth still requires a matching persisted demo attempt, project, destination, caller, channel/UID and provider call ID where applicable, and rejects stale or backwards events. The Engine routes forward their own call-scoped bearer and do not accept the relay bearer. Outside isolated demo mode, the secret-path relay is unavailable.
+
 ## Test A — Booking confirmation call
 
 1. After explicit approval, choose the UTC start with milliseconds and set `CITYHEALTH_DEV_PSTN_FROM`, `CITYHEALTH_DEV_PSTN_KIND=confirmation`, `CITYHEALTH_DEV_PSTN_LIMIT=1` and `CITYHEALTH_DEV_PSTN_MINUTES=30`. Use a start inside the patient's allowed calling hours.

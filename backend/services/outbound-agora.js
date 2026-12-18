@@ -100,10 +100,11 @@ function createOutboundAgora({ agora, config, rtc, transport = fetch }) {
   }
 
   async function findAgents(channel) {
+    if (!/^cityhealth-reminder-[a-f0-9]{32}$/.test(channel)) throw new OutboundProviderError(0);
     const body = await agent('/agents?' + new URLSearchParams({ channel, state: '0,1,2,3' }));
     if (!Array.isArray(body.data?.list) || body.data.list.some(item => !identifier.test(item.agent_id || '')) ||
         (body.meta?.total > body.data.list.length)) throw new OutboundProviderError(0);
-    return body.data.list.map(item => item.agent_id);
+    return body.data.list.filter(item => item.channel === undefined || item.channel === channel).map(item => item.agent_id);
   }
 
   async function stopAgent(id) {
