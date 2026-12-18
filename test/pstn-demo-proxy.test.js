@@ -12,10 +12,16 @@ const channel = 'cityhealth-reminder-' + 'c'.repeat(32);
 
 test('CityHealth preserves the AstroVani direct gateway request fields and scopes orphan lookup', async () => {
   const source = { AGORA_APP_ID: appId, AGORA_PSTN_AUTH: 'Basic dGVzdA==',
-    AGORA_PSTN_SIP: 'trunk.sip.vobiz.ai:5060;transport=udp;username=fixture;password=fixture-secret',
+    AGORA_PSTN_SIP: 'trunk.sip.vobiz.ai:5060;transport=udp;username=fixture;password=fixture-secret;srtp=true',
     VOBIZ_FROM_NUMBER: '+12025550124' };
   assert.throws(() => mapAstroVani(source, 'b'.repeat(32)), /App ID/);
   const env = mapAstroVani(source, appId);
+  const alternate = { ...source, AGORA_PSTN_SIP: 'trunk.sip.vobiz.ai:5070;transport=tcp;username=fixture;password=fixture-secret;srtp=false' };
+  const alternateEnv = mapAstroVani(alternate, appId);
+  assert.equal(alternateEnv.VOBIZ_SIP_PORT, '5070');
+  assert.equal(alternateEnv.VOBIZ_SIP_TRANSPORT, 'tcp');
+  assert.equal(alternateEnv.VOBIZ_SIP_SRTP, 'false');
+  assert.throws(() => mapAstroVani({ ...source, AGORA_PSTN_SIP: source.AGORA_PSTN_SIP + ';srtp=false' }, appId), /duplicate/);
   const calls = [];
   const rtc = { sign: (room, role) => {
     assert.equal(room.channel, channel);
@@ -27,7 +33,8 @@ test('CityHealth preserves the AstroVani direct gateway request fields and scope
     authId: 'fixture', authSecret: 'fixture-engine-secret', endpoint: 'https://sipcm.agora.io/v1/api/pstn',
     authorization: env.AGORA_PSTN_AUTHORIZATION, relay: 'https://relay.example.test/pstn/fixture',
     sip: { host: env.VOBIZ_SIP_HOST, port: Number(env.VOBIZ_SIP_PORT), transport: env.VOBIZ_SIP_TRANSPORT,
-      username: env.VOBIZ_SIP_USERNAME, password: env.VOBIZ_SIP_PASSWORD, callerId: env.VOBIZ_SIP_CALLER_ID, region: 'AREA_CODE_AS' },
+      username: env.VOBIZ_SIP_USERNAME, password: env.VOBIZ_SIP_PASSWORD, callerId: env.VOBIZ_SIP_CALLER_ID,
+      region: 'AREA_CODE_AS', srtp: env.VOBIZ_SIP_SRTP },
   }, transport: async (url, init) => {
     calls.push([url, init]);
     if (init.method === 'GET') return Response.json({ data: { list: [

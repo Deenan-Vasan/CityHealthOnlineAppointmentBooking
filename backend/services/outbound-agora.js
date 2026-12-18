@@ -114,8 +114,9 @@ function createOutboundAgora({ agora, config, rtc, transport = fetch }) {
 
   function dial(attempt, to, expiresAt) {
     const sip = config.sip;
+    const srtp = sip.srtp ?? (sip.transport === 'tls' ? 'true' : undefined);
     const route = sip.host + ':' + sip.port + ';transport=' + sip.transport + ';username=' + sip.username +
-      ';password=' + sip.password + (sip.transport === 'tls' ? ';srtp=true' : '');
+      ';password=' + sip.password + (srtp ? ';srtp=' + srtp : '');
     return pstn({ action: 'outbound', token: rtc.sign(room(attempt, expiresAt), 'patient'),
       channel: attempt.channel, uid: String(attempt.pstn_uid), from: sip.callerId, to, sip: route,
       region: sip.region, prompt: 'false', audio_scenario: '10', timeout: '120', webhook_url: config.relay }, 45000);

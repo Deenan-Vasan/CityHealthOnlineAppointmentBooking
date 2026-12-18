@@ -13,15 +13,30 @@ const secretKeys = ['CITYHEALTH_DEV_PSTN_GATEWAY_PATH_SECRET', 'CITYHEALTH_OUTBO
 function mapAstroVani(source, targetAppId) {
   if (!source.AGORA_APP_ID || source.AGORA_APP_ID !== targetAppId) throw new Error('AstroVani Agora App ID is missing or differs.');
   const authorization = source.AGORA_PSTN_AUTH?.trim();
-  const sip = /^([a-z0-9.-]+):5060;transport=udp;username=([^;\s]+);password=([^;\s]+)$/i.exec(source.AGORA_PSTN_SIP?.trim() || '');
+  const [peer, ...sipFields] = (source.AGORA_PSTN_SIP?.trim() || '').split(';');
+  const sip = /^([a-z0-9.-]+):(\d{1,5})$/i.exec(peer);
+  const port = Number(sip?.[2]);
+  const options = new Map();
+  for (const field of sipFields) {
+    const setting = /^(transport|username|password|srtp)=([^;\s]+)$/.exec(field);
+    if (!setting || options.has(setting[1])) throw new Error('AstroVani SIP URI contains an unsupported or duplicate option.');
+    options.set(setting[1], setting[2]);
+  }
+  const transport = options.get('transport');
+  const username = options.get('username');
+  const password = options.get('password');
+  const srtp = options.get('srtp');
   const caller = source.VOBIZ_FROM_NUMBER?.trim();
-  if (!/^Basic [a-zA-Z0-9+/=]+$/.test(authorization || '') || !sip || !/^\+[1-9]\d{6,14}$/.test(caller || '') ||
+  if (!/^Basic [a-zA-Z0-9+/=]+$/.test(authorization || '') || !sip || port < 1 || port > 65535 ||
+      !['udp','tcp','tls'].includes(transport) || !username || !password || ![undefined,'true','false'].includes(srtp) ||
+      !/^\+[1-9]\d{6,14}$/.test(caller || '') ||
       (source.AGORA_PSTN_REGION || 'AREA_CODE_AS').trim() !== 'AREA_CODE_AS' ||
       (source.AGORA_PSTN_ENDPOINT || endpoint).trim() !== endpoint) {
     throw new Error('AstroVani gateway authorization, SIP URI, caller ID, region, or endpoint needs verification.');
   }
-  return { AGORA_PSTN_AUTHORIZATION: authorization, VOBIZ_SIP_HOST: sip[1], VOBIZ_SIP_PORT: '5060',
-    VOBIZ_SIP_TRANSPORT: 'udp', VOBIZ_SIP_USERNAME: sip[2], VOBIZ_SIP_PASSWORD: sip[3], VOBIZ_SIP_CALLER_ID: caller };
+  return { AGORA_PSTN_AUTHORIZATION: authorization, VOBIZ_SIP_HOST: sip[1], VOBIZ_SIP_PORT: String(port),
+    VOBIZ_SIP_TRANSPORT: transport, VOBIZ_SIP_USERNAME: username, VOBIZ_SIP_PASSWORD: password, VOBIZ_SIP_CALLER_ID: caller,
+    VOBIZ_SIP_SRTP: srtp ?? '' };
 }
 
 function configure(folder, sourceFile) {
@@ -43,7 +58,13 @@ function configure(folder, sourceFile) {
   if (!recipient.startsWith('+91') || !recipient.endsWith('8989')) throw new Error('Unexpected isolated test recipient.');
   const updates = { AGORA_PSTN_ENDPOINT: endpoint, AGORA_PSTN_REGION: 'AREA_CODE_AS',
     CITYHEALTH_OUTBOUND_VOICE_TEST_NUMBERS: recipient, CITYHEALTH_OUTBOUND_VOICE_COUNTRY_PREFIXES: '+91' };
-  if (sourceFile) Object.assign(updates, mapAstroVani(dotenv.parse(fs.readFileSync(sourceFile, 'utf8')), config.agora.appId));
+  if (sourceFile) {
+    const source = fs.lstatSync(sourceFile);
+    if (!source.isFile() || source.nlink !== 1 || source.uid !== process.getuid() || (source.mode & 0o777) !== 0o600) {
+      throw new Error('Use an owner-only AstroVani export.');
+    }
+    Object.assign(updates, mapAstroVani(dotenv.parse(fs.readFileSync(sourceFile, 'utf8')), config.agora.appId));
+  }
   for (const key of secretKeys) updates[key] = env[key] || randomBytes(32).toString('hex');
   if (new Set(secretKeys.map(key => updates[key])).size !== secretKeys.length ||
       !/^[a-f0-9]{64}$/.test(updates[secretKeys[0]])) throw new Error('Use distinct private CityHealth relay secrets.');

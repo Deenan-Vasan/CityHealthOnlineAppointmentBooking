@@ -40,7 +40,7 @@ function outboundVoiceConfig(env, agora, whatsapp) {
   const sip = {
     host: env.VOBIZ_SIP_HOST, port: Number(env.VOBIZ_SIP_PORT || 5061), transport: env.VOBIZ_SIP_TRANSPORT || 'tls',
     username: env.VOBIZ_SIP_USERNAME, password: env.VOBIZ_SIP_PASSWORD, callerId: env.VOBIZ_SIP_CALLER_ID,
-    region: env.AGORA_PSTN_REGION || 'AREA_CODE_AS',
+    region: env.AGORA_PSTN_REGION || 'AREA_CODE_AS', srtp: env.VOBIZ_SIP_SRTP,
   };
   const authId = env.AGORA_OUTBOUND_CUSTOMER_ID || agora.customerId;
   const authSecret = env.AGORA_OUTBOUND_CUSTOMER_SECRET || agora.customerSecret;
@@ -49,7 +49,7 @@ function outboundVoiceConfig(env, agora, whatsapp) {
       Object.entries(languages).some(([tag, voice]) => !/^[a-z]{2}-[A-Z]{2}$/.test(tag) || !/^[A-Za-z0-9_-]{1,64}$/.test(voice))) {
     throw new Error('Invalid outbound voice language map');
   }
-  if (!regions.has(sip.region) || !['tls','tcp','udp'].includes(sip.transport) ||
+  if (!regions.has(sip.region) || !['tls','tcp','udp'].includes(sip.transport) || ![undefined,'','true','false'].includes(sip.srtp) ||
       !Number.isInteger(sip.port) || sip.port < 1 || sip.port > 65535) throw new Error('Invalid SIP transport');
   const safeSipPart = value => present(value) && !/[;\s\x00-\x1f\x7f]/.test(value) && value.length <= 128;
   const provisioned = upper('LIVE_AUTHORIZED') === 'true';
